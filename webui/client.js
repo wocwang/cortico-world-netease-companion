@@ -50,6 +50,65 @@ export default {
         ctx.root.append(bar, host, status);
 
         let groups = [];
+        let detailInfo = null;
+        let initial = {};
+        let detailDesc = null;
+
+        const readerOf = key => {
+          for (const group of groups) {
+            const reader = group.readers.find(item => item.key === key);
+            if (reader) return reader;
+          }
+          return null;
+        };
+        const currentValue = key => {
+          const reader = readerOf(key);
+          return reader ? reader.read() : initial[key];
+        };
+        const matchLevel = () => {
+          if (!detailInfo || !Array.isArray(detailInfo.levels)) return 'custom';
+          const fields = Array.isArray(detailInfo.fields) ? detailInfo.fields : [];
+          for (const level of detailInfo.levels) {
+            const values = level.values || {};
+            let hit = true;
+            for (const key of fields) {
+              const value = currentValue(key);
+              if (value === undefined || values[key] === undefined || value !== values[key]) { hit = false; break; }
+            }
+            if (hit) return level.id;
+          }
+          return 'custom';
+        };
+        const levelLabel = () => {
+          const id = matchLevel();
+          const level = detailInfo && Array.isArray(detailInfo.levels)
+            ? detailInfo.levels.find(item => item.id === id) : null;
+          return level ? (zh ? level.label : level.labelEn) : (zh ? '自定义' : 'Custom');
+        };
+        const detailEstimate = () => {
+          const est = detailInfo && detailInfo.estimates ? detailInfo.estimates : null;
+          if (!est) return '';
+          const id = matchLevel();
+          const cue = est.cue && typeof est.cue === 'object'
+            ? (est.cue[id] ?? est.cue.standard ?? 0) : 0;
+          const comments = Number(currentValue('commentExcerpts') ?? 0) * (est.comment ?? 0);
+          const lyrics = Number(currentValue('lyricsLines') ?? 0) * (est.lyric ?? 0);
+          const artist = currentValue('artistContext') !== false ? (est.artist ?? 0) : 0;
+          const song = currentValue('songContext') !== false ? (est.song ?? 0) : 0;
+          const total = Math.round(cue + comments + lyrics + artist + song + (est.base ?? 0));
+          return zh ? `首次事件约 ${total} 字符（提示串约 ${cue}）` : `First event ~${total} chars (cue ~${cue})`;
+        };
+        const detailText = () => {
+          const parts = [zh
+            ? '选一个档位会同时改写「评论参考条数」「歌词摘要行数」「联网歌手背景资料」「联网歌曲背景资料」；手动改动其中任一项后会显示自定义。'
+            : 'A level rewrites comment excerpts, lyric lines, artist profile and song background together; changing any one of them by hand shows Custom.'];
+          const estimate = detailEstimate();
+          if (estimate) parts.push(estimate);
+          if (detailInfo && detailInfo.degraded) parts.push(zh
+            ? '当前模型上下文较小，实际按轻量数据与精简提示串运行；保存的设置不会被改动。'
+            : 'The current model has a small context window, so lighter data and a shorter cue are used; saved settings are unchanged.');
+          return parts.join(' ');
+        };
 
         const valueOf = (group, key) => {
           const reader = group.readers.find(item => item.key === key);
@@ -58,11 +117,12 @@ export default {
         const onOff = value => value === true ? text.on : value === false ? text.off : '—';
         const summary = group => {
           const get = key => valueOf(group, key);
+          const estimate = detailEstimate();
           switch (group.kind) {
             case 'commentary':
               return zh
-                ? `评论 ${onOff(get('commentary'))} · 报幕 ${onOff(get('announceTracks'))} · 分段 ${onOff(get('segmentComments'))}（${get('segmentCount') ?? '—'} 次 / ${get('segmentEverySeconds') ?? '—'} 秒）· 动作 ${onOff(get('actionHints'))} · 控制 ${onOff(get('allowPlaybackControl'))} · 状态 ${onOff(get('stateComments'))} · 稳定 ${get('settleSeconds') ?? '—'} 秒 · 间隔 ${get('cooldownSeconds') ?? '—'} 秒 · ${get('maxCommentChars') ?? '—'} 字 · ${get('commentExcerpts') ?? '—'} 条`
-                : `Comments ${onOff(get('commentary'))} · announce ${onOff(get('announceTracks'))} · segments ${onOff(get('segmentComments'))} (${get('segmentCount') ?? '—'} / ${get('segmentEverySeconds') ?? '—'}s) · actions ${onOff(get('actionHints'))} · control ${onOff(get('allowPlaybackControl'))} · state ${onOff(get('stateComments'))} · settle ${get('settleSeconds') ?? '—'}s · gap ${get('cooldownSeconds') ?? '—'}s · ${get('maxCommentChars') ?? '—'} chars · ${get('commentExcerpts') ?? '—'} excerpts`;
+                ? `评论 ${onOff(get('commentary'))} · 报幕 ${onOff(get('announceTracks'))} · 分段 ${onOff(get('segmentComments'))}（${get('segmentCount') ?? '—'} 次 / ${get('segmentEverySeconds') ?? '—'} 秒）· 动作 ${onOff(get('actionHints'))} · 控制 ${onOff(get('allowPlaybackControl'))} · 状态 ${onOff(get('stateComments'))} · 稳定 ${get('settleSeconds') ?? '—'} 秒 · 间隔 ${get('cooldownSeconds') ?? '—'} 秒 · ${get('maxCommentChars') ?? '—'} 字 · ${get('commentExcerpts') ?? '—'} 条 · 档位 ${levelLabel()}${estimate ? ` · ${estimate}` : ''} · 预算 ${get('eventCharBudget') ? `${get('eventCharBudget')} 字符` : '跟随档位'}`
+                : `Comments ${onOff(get('commentary'))} · announce ${onOff(get('announceTracks'))} · segments ${onOff(get('segmentComments'))} (${get('segmentCount') ?? '—'} / ${get('segmentEverySeconds') ?? '—'}s) · actions ${onOff(get('actionHints'))} · control ${onOff(get('allowPlaybackControl'))} · state ${onOff(get('stateComments'))} · settle ${get('settleSeconds') ?? '—'}s · gap ${get('cooldownSeconds') ?? '—'}s · ${get('maxCommentChars') ?? '—'} chars · ${get('commentExcerpts') ?? '—'} excerpts · level ${levelLabel()}${estimate ? ` · ${estimate}` : ''} · budget ${get('eventCharBudget') ? `${get('eventCharBudget')} chars` : 'follow level'}`;
             case 'context':
               return zh
                 ? `评论区 ${onOff(get('commentReference'))} · 歌手 ${onOff(get('artistContext'))} · 歌曲 ${onOff(get('songContext'))}`
@@ -103,8 +163,14 @@ export default {
         };
 
         let timers = new Map();
+        const refreshSummaries = () => {
+          for (const group of groups) {
+            if (group.sheet) group.sheet.note.textContent = summary(group);
+          }
+          if (detailDesc) detailDesc.textContent = detailText();
+        };
         const queueSave = group => {
-          group.sheet.note.textContent = summary(group);
+          refreshSummaries();
           timers.get(group.id)?.dispose();
           timers.set(group.id, ctx.timeout(() => {
             timers.delete(group.id);
@@ -141,15 +207,38 @@ export default {
             await ctx.invoke('save', [values]);
             if (ctx.signal.aborted) return;
             status.textContent = text.saved;
-            group.sheet.note.textContent = summary(group);
+            refreshSummaries();
           } catch (e) {
             if (e && e.name === 'AbortError') return;
             invalid(text.saveFailed(e instanceof Error ? e.message : String(e)));
           }
         };
 
+        /** 手动改动单项后，档位下拉回到「自定义」。 */
+        const syncDetail = () => {
+          const reader = readerOf('detailLevel');
+          if (reader && typeof reader.set === 'function') reader.set(matchLevel());
+        };
+        /** 选档后把四项配置写进对应控件，并让三张卡片各自保存。 */
+        const applyDetailLevel = value => {
+          const level = detailInfo && Array.isArray(detailInfo.levels)
+            ? detailInfo.levels.find(item => item.id === value) : null;
+          if (!level || !level.values) return;
+          const keys = Array.isArray(detailInfo.fields) ? detailInfo.fields : Object.keys(level.values);
+          const touched = new Set();
+          for (const key of keys) {
+            const reader = readerOf(key);
+            if (!reader) continue;
+            if (typeof reader.set === 'function') reader.set(level.values[key]);
+            const target = groups.find(group => group.readers.includes(reader));
+            if (target) touched.add(target);
+          }
+          if (!touched.size) { refreshSummaries(); return; }
+          for (const group of touched) queueSave(group);
+        };
+
         const control = (group, field) => {
-          const changed = () => queueSave(group);
+          const changed = () => { queueSave(group); syncDetail(); };
           if (field.key === 'playerPriority') {
             // 官方项与已保存项都可排序；官方项不能删除，已保存项可直接取消保存。
             const players = Array.isArray(group.players) ? group.players : [];
@@ -215,9 +304,29 @@ export default {
             render();
             return { node, read: () => order.slice() };
           }
+          if (Array.isArray(field.options) && field.options.length) {
+            const options = field.options.map(item => ({
+              value: item.value,
+              label: zh ? item.label : (item.labelEn ?? item.label),
+            }));
+            const selectEl = ui.select({
+              value: field.value == null ? '' : String(field.value),
+              options,
+              onChange: value => {
+                if (field.key === 'detailLevel') applyDetailLevel(value);
+                else changed();
+              },
+            });
+            if (field.key === 'detailLevel') selectEl.title = field.description || '';
+            return {
+              node: selectEl,
+              read: () => selectEl.value,
+              set: value => { selectEl.value = String(value); },
+            };
+          }
           if (field.type === 'boolean') {
             const box = ui.checkbox(text.on, { checked: field.value === true, onChange: changed });
-            return { node: box.el, read: () => box.checked };
+            return { node: box.el, read: () => box.checked, set: value => box.setChecked(value === true) };
           }
           if (field.type === 'integer' || field.type === 'number') {
             const input = ui.input({
@@ -237,6 +346,7 @@ export default {
                 if (!Number.isFinite(value)) return undefined;
                 return field.type === 'integer' ? Math.floor(value) : value;
               },
+              set: value => { input.value = value == null ? '' : String(value); },
             };
           }
           if (field.key === 'memoryDir') {
@@ -293,7 +403,13 @@ export default {
             return;
           }
           if (ctx.signal.aborted) return;
+          detailInfo = payload?.detail ?? null;
+          initial = {};
+          detailDesc = null;
           groups = (Array.isArray(payload?.groups) ? payload.groups : []).map(group => ({ ...group, readers: [] }));
+          for (const group of groups) {
+            for (const field of group.fields) initial[field.key] = field.value;
+          }
           host.replaceChildren();
           for (const group of groups) {
             const sheet = ui.foldSheet(`settings-${group.kind}`, {
@@ -306,18 +422,25 @@ export default {
               const fieldWrap = ui.h('div', 'tfield');
               const built = control(group, field);
               fieldWrap.appendChild(built.node);
-              row.append(label, fieldWrap, ui.h('span', 'tdesc', field.description || ''));
+              const desc = ui.h('span', 'tdesc', field.description || '');
+              row.append(label, fieldWrap, desc);
+              if (field.key === 'detailLevel') {
+                detailDesc = desc;
+                desc.textContent = detailText();
+              }
               sheet.body.appendChild(row);
               if (built.read) {
                 group.readers.push({
                   key: field.key, title: field.title, type: field.type,
                   minimum: field.minimum, maximum: field.maximum, read: built.read,
+                  ...(built.set ? { set: built.set } : {}),
                 });
               }
             }
             sheet.note.textContent = summary(group);
             host.appendChild(sheet.el);
           }
+          refreshSummaries();
           if (!groups.length) host.appendChild(ui.placeholder(text.empty));
         };
 
@@ -1759,6 +1882,71 @@ export default {
             await load();
           } catch (e) {
             fail(e instanceof Error ? e.message : String(e));
+          }
+        };
+        void load();
+      },
+    },
+    'event-sizes': {
+      mount(ctx) {
+        const ui = ctx.ui;
+        const zh = String(ctx.language ?? 'zh').startsWith('zh');
+        const stats = ui.h('div');
+        const note = ui.msgline('');
+        const table = ui.table({
+          head: zh ? ['部分', '字符'] : ['Section', 'Chars'],
+          maxHeight: '34vh',
+        });
+        const bar = ui.rowbar();
+        const refresh = ui.button(zh ? '刷新' : 'Refresh', { size: 'sm', onClick: () => void load() });
+        bar.append(ui.h('span', 'grow'), refresh);
+        ctx.root.append(ui.h('div', 'tdesc', zh
+          ? '这里显示上一次主动评论事件的实际字符数（含提示串）。超出预算时会先少给几条评论、再截长文本，裁剪项列在备注里；被裁掉的数据可以用对应工具重新读取。'
+          : 'Actual size of the last comment event, cue included. Over budget, excerpts are reduced and long texts truncated; trimmed items are listed below and can be re-read with tools.'),
+          stats, table.el, note, bar);
+
+        const labels = {
+          track: zh ? '曲目与观测' : 'Track',
+          comments: zh ? '评论与歌曲百科' : 'Comments & song wiki',
+          artist: zh ? '歌手资料' : 'Artist profile',
+          lyrics: zh ? '歌词' : 'Lyrics',
+          profile: zh ? '用户画像与偏好' : 'Profile & preferences',
+          memory: zh ? '听歌记忆与笔记' : 'Memory & notes',
+          focus: zh ? '侧重、段落与复用' : 'Focus, section & reuse',
+          other: zh ? '其他' : 'Other',
+        };
+
+        const load = async () => {
+          refresh.disabled = true;
+          note.classList.remove('bad');
+          try {
+            const s = await ctx.invoke('snapshot');
+            if (ctx.signal.aborted) return;
+            if (s.status !== 'ok') {
+              stats.replaceChildren();
+              table.clear(zh ? '本次运行还没有主动评论事件' : 'No comment event yet in this run');
+              note.textContent = `${zh ? '当前预算' : 'Budget'}：${s.budget ?? '—'} ${zh ? '字符' : 'chars'}`;
+              return;
+            }
+            stats.replaceChildren(ui.statgrid([
+              { k: zh ? '事件合计' : 'Event total', v: Number(s.total || 0) + Number(s.cueChars || 0), unit: zh ? '字符' : 'chars', accent: true },
+              { k: zh ? '外部载荷' : 'Payload', v: s.total || 0, unit: zh ? '字符' : 'chars' },
+              { k: zh ? '提示串' : 'Cue', v: s.cueChars || 0, unit: zh ? '字符' : 'chars' },
+              { k: zh ? '预算' : 'Budget', v: s.budget || 0, unit: zh ? '字符' : 'chars' },
+            ]));
+            table.clear('');
+            for (const item of s.sections || []) table.addRow([labels[item.key] || item.key, item.chars]);
+            const parts = [
+              `${zh ? '阶段' : 'Phase'}：${s.phase === 'segment' ? (zh ? '分段' : 'segment') : (zh ? '开场' : 'opening')}`,
+              `${zh ? '时间' : 'At'}：${s.at || '—'}`,
+            ];
+            if (s.trimmed?.length) parts.push(`${zh ? '已裁剪' : 'Trimmed'}：${s.trimmed.join('、')}`);
+            note.textContent = parts.join(' · ');
+          } catch (e) {
+            note.classList.add('bad');
+            note.textContent = (zh ? '读取失败：' : 'Read failed: ') + (e instanceof Error ? e.message : String(e));
+          } finally {
+            refresh.disabled = false;
           }
         };
         void load();

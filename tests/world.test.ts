@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MusicWorld } from '../src/world.ts';
 import {
-  audioLimits, autoLabel, autoPlayerId, configGroups, customPlayerIds, defaults, DEFAULT_AUTO_BLACKLIST, isAutoPlayer,
-  isBlacklistedApp, isInternationalPlayer, matchPlayer, parseAutoBlacklist, parseCustomPlayers, PLAYERS, playerOrder,
+  audioLimits, autoLabel, autoPlayerId, configGroups, customPlayerIds, defaults, DEFAULT_AUTO_BLACKLIST, detailLevelOf,
+  estimateEventChars, isAutoPlayer, isBlacklistedApp, isInternationalPlayer, matchPlayer, parseAutoBlacklist,
+  parseCustomPlayers, PLAYERS, playerOrder,
 } from '../src/config.ts';
 import { parseCandidates, parseSnapshot, type Track } from '../src/state.ts';
 import { TrackSelector } from '../src/selection.ts';
@@ -39,6 +40,7 @@ test('webUi 提供实时状态面板与快照', async () => {
   assert.equal(web.panels?.[5]?.id, 'data-overview');
   assert.equal(web.panels?.[6]?.id, 'data-cleanup');
   assert.equal(web.panels?.[7]?.id, 'settings');
+  assert.equal(web.panels?.[8]?.id, 'event-sizes');
   assert.equal(web.config, undefined);
   assert.equal(web.storage, undefined);
   const snap = await web.invoke?.('live-status', 'snapshot', []) as any;
@@ -69,10 +71,21 @@ test('webUi 提供实时状态面板与快照', async () => {
   assert.equal((await web.invoke!('data-cleanup', 'preview', [30]) as any).status, 'unavailable');
   await assert.rejects(web.invoke!('data-cleanup', 'other', []), /未知的数据清理请求/);
   const settings = await web.invoke?.('settings', 'read', []) as any;
+  const sizes = await web.invoke?.('event-sizes', 'snapshot', []) as any;
+  assert.equal(sizes.status, 'empty');
+  assert.equal(typeof sizes.budget, 'number');
+  await assert.rejects(web.invoke!('event-sizes', 'other', []), /未知的事件占用请求/);
   assert.equal(settings.groups.length, configGroups.length);
   assert.equal(settings.groups[0].kind, 'commentary');
+  assert.equal(settings.groups[0].fields[0].key, 'detailLevel');
+  assert.equal(settings.groups[0].fields[0].value, 'standard');
+  assert.deepEqual(settings.detail.levels.map((level: any) => level.id), ['light', 'standard', 'detailed']);
+  assert.equal(settings.detail.estimate.cue, 800);
+  assert.ok(settings.detail.estimate.total > settings.detail.estimate.cue);
+  assert.equal(settings.detail.estimates.cue.standard, 800);
   assert.equal(settings.groups[0].fields.find((f: any) => f.key === 'cooldownSeconds').value, 120);
   assert.equal(settings.groups[0].fields.find((f: any) => f.key === 'announceTracks').value, true);
+  assert.equal(settings.groups[0].fields.find((f: any) => f.key === 'eventCharBudget').value, 0);
   assert.equal(settings.groups[0].fields.find((f: any) => f.key === 'segmentComments').value, false);
   assert.equal(settings.groups[0].fields.find((f: any) => f.key === 'segmentCount').value, 2);
   assert.equal(settings.groups[0].fields.find((f: any) => f.key === 'segmentEverySeconds').value, 60);
@@ -81,7 +94,7 @@ test('webUi 提供实时状态面板与快照', async () => {
   assert.equal(settings.groups[0].fields.find((f: any) => f.key === 'stateComments').value, true);
   assert.equal(
     settings.groups.reduce((sum: number, group: any) => sum + group.fields.length, 0),
-    configGroups.reduce((sum, group) => sum + Object.keys(group.schema.properties).length, 0) + 2,
+    configGroups.reduce((sum, group) => sum + Object.keys(group.schema.properties).length, 0) + 3,
   );
   const reader = settings.groups.find((group: any) => group.kind === 'reader');
   assert.ok(reader.fields.every((field: any) => field.hot === false));
@@ -118,7 +131,7 @@ test('设置面板直接持久化配置并校验范围', async () => {
   await web.invoke!('settings', 'save', [{
     cooldownSeconds: 45, lyricsLines: 20.9, windowFallback: false,
     announceTracks: false, segmentComments: true, segmentCount: 3, segmentEverySeconds: 0,
-    actionHints: false, allowPlaybackControl: true, stateComments: false,
+    actionHints: false, allowPlaybackControl: true, stateComments: false, eventCharBudget: 4000,
     playerPriority: ['spotify', 'netease', 'spotify', 'unknown'], unknown: 1,
   }]);
   assert.equal(cfg.cooldownSeconds, 45);
@@ -131,11 +144,101 @@ test('设置面板直接持久化配置并校验范围', async () => {
   assert.equal(cfg.actionHints, false);
   assert.equal(cfg.allowPlaybackControl, true);
   assert.equal(cfg.stateComments, false);
+  assert.equal(cfg.eventCharBudget, 4000);
   assert.deepEqual(cfg.playerPriority, ['spotify', 'netease', 'qq', 'kugou', 'kuwo', 'apple']);
   assert.equal((cfg as any).unknown, undefined);
   await assert.rejects(web.invoke!('settings', 'save', [{ cooldownSeconds: 5 }]), /不能小于/);
+  await assert.rejects(web.invoke!('settings', 'save', [{ eventCharBudget: 40000 }]), /不能大于/);
   await assert.rejects(web.invoke!('settings', 'save', [{ playerPriority: 'netease' }]), /不是有效列表/);
   await assert.rejects(web.invoke!('settings', 'save', [null]), /设置参数无效/);
+});
+
+test('信息档位一次展开为四项配置，手动改一项后为自定义', async () => {
+  const cfg = defaults();
+  const world = new MusicWorld(cfg, patch => Object.assign(cfg, patch));
+  const web = world.webUi();
+  await web.invoke!('settings', 'save', [{ detailLevel: 'light' }]);
+  assert.equal(cfg.commentExcerpts, 3);
+  assert.equal(cfg.lyricsLines, 6);
+  assert.equal(cfg.artistContext, true);
+  assert.equal(cfg.songContext, false);
+  assert.equal(detailLevelOf(cfg), 'light');
+  await web.invoke!('settings', 'save', [{ detailLevel: 'detailed' }]);
+  assert.equal(cfg.commentExcerpts, 15);
+  assert.equal(cfg.lyricsLines, 20);
+  assert.equal(cfg.songContext, true);
+  assert.equal(detailLevelOf(cfg), 'detailed');
+  // 手动改一项后不再匹配任何档位。
+  await web.invoke!('settings', 'save', [{ detailLevel: 'custom', commentExcerpts: 12 }]);
+  assert.equal(detailLevelOf(cfg), 'custom');
+  // 只选「自定义」不会写入任何字段。
+  const before = { ...cfg };
+  await web.invoke!('settings', 'save', [{ detailLevel: 'custom' }]);
+  assert.deepEqual(cfg, before);
+  const estimate = estimateEventChars(defaults());
+  assert.ok(estimate.cue > 0 && estimate.total > estimate.cue);
+});
+
+test('小上下文模型自动降级提示串与数据上限，但不改用户设置', () => {
+  const cfg = { ...defaults(), commentExcerpts: 15, lyricsLines: 20 };
+  const world = new MusicWorld(cfg, () => {});
+  const cueOf = () => (world as any).openingCueText({
+    previousHint: '', announce: '', sectionHint: '', focusHint: '', styleHint: '', maxChars: 80, interaction: null,
+  });
+  (world as any).host = { modelFacts: { contextWindow: () => 32_000 } };
+  assert.equal((world as any).degraded(), true);
+  assert.equal((world as any).cueLevel(), 'light');
+  assert.equal((world as any).limitsConfig().commentExcerpts, 3);
+  assert.equal((world as any).limitsConfig().lyricsLines, 6);
+  const shortCue = cueOf();
+  assert.equal(cfg.commentExcerpts, 15);
+  assert.equal(cfg.lyricsLines, 20);
+  (world as any).host = { modelFacts: { contextWindow: () => 128_000 } };
+  assert.equal((world as any).degraded(), false);
+  assert.equal((world as any).cueLevel(), 'full');
+  assert.ok(shortCue.length < cueOf().length);
+  // 设置里的预算优先；填 0 时跟随档位/降级。
+  cfg.eventCharBudget = 4000;
+  assert.equal((world as any).eventBudget(), 4000);
+  (world as any).host = { modelFacts: { contextWindow: () => 32_000 } };
+  assert.equal((world as any).eventBudget(), 4000);
+  cfg.eventCharBudget = 0;
+  assert.equal((world as any).eventBudget(), 6000);
+});
+
+test('事件超出预算时按优先级裁剪并留下标记', () => {
+  const world = new MusicWorld(defaults(), () => {});
+  const payload: Record<string, any> = {
+    track: { title: '晴天', artist: '周杰伦', album: '叶惠美' },
+    commentReference: {
+      status: 'ok',
+      excerpts: Array.from({ length: 20 }, (_, i) => ({ text: '很长很长的评论'.repeat(12), kind: 'hot', likes: i })),
+      songBackground: {
+        status: 'ok', text: '背景'.repeat(1200), facts: [{ label: '专辑', value: '叶惠美' }],
+        wiki: { genres: ['流行'], similar: [{ title: '七里香' }], playlists: [{ title: '歌单' }] },
+      },
+    },
+    artistContext: {
+      status: 'ok',
+      artist: { id: 1, name: '周杰伦', aliases: [], bio: '简介'.repeat(600), musicSize: 1, albumSize: 1 },
+      works: [{ title: '七里香', album: '七里香' }], albums: [{ name: '叶惠美' }],
+      background: [{ source: '百度百科', kind: 'encyclopedia', text: '资料'.repeat(500) }],
+    },
+    lyrics: { status: 'ok', lines: Array.from({ length: 30 }, (_, i) => ({ at: i, text: '歌词'.repeat(4) })) },
+    listeningProfile: { likes: '流行' },
+    profileSummary: '常听周杰伦',
+    commentPreferences: Array.from({ length: 12 }, (_, i) => ({ sentiment: 'like', note: `偏好 ${i}` })),
+    listeningMemory: {
+      status: 'ok', summary: '常听', topArtists: [{ name: '周杰伦', count: 5 }], recentTracks: [{ title: '晴天' }],
+    },
+  };
+  const before = JSON.stringify(payload).length;
+  const result = (world as any).fitPayload(payload, 2000);
+  assert.ok(result.total <= 2000, String(result.total));
+  assert.ok(result.trimmed.length > 0);
+  assert.deepEqual(payload.budget.trimmed, result.trimmed);
+  assert.ok(result.total < before);
+  assert.ok(payload.commentReference.excerpts.length <= 3);
 });
 
 test('单曲笔记、听感标签与多日历史通过工具读写', async () => {

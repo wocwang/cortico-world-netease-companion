@@ -16,6 +16,8 @@ export interface MusicConfig {
   commentReference: boolean;
   maxCommentChars: number;
   commentExcerpts: number;
+  /** 外部事件字符预算；0＝跟随信息档位。 */
+  eventCharBudget: number;
   announceTracks: boolean;
   segmentComments: boolean;
   segmentCount: number;
@@ -199,6 +201,7 @@ export const defaults = (): MusicConfig => ({
   autoBlacklist: DEFAULT_AUTO_BLACKLIST, customPlayers: [],
   commentReference: true, maxCommentChars: 80,
   commentExcerpts: 10, announceTracks: true, segmentComments: false, segmentCount: 2, segmentEverySeconds: 60,
+  eventCharBudget: 0,
   actionHints: true, actionCooldownSeconds: 90, quietHours: false, quietStart: 23, quietEnd: 7,
   allowPlaybackControl: false, stateComments: true,
   artistContext: true, songContext: true,
@@ -241,6 +244,89 @@ export function audioLimits(cfg: MusicConfig): { seconds: number } {
   const value = cfg.audioClipSeconds;
   return { seconds: Number.isFinite(value) ? Math.floor(Math.max(5, Math.min(30, value))) : 10 };
 }
+/** 信息档位：一个下拉同时控制评论条数、歌词行数、歌手/歌曲百科与提示串繁简。 */
+export type DetailLevel = 'light' | 'standard' | 'detailed';
+
+export interface DetailPreset {
+  id: DetailLevel;
+  label: string;
+  labelEn: string;
+  /** 设置页下拉里的一行说明。 */
+  note: string;
+  noteEn: string;
+  /** 提示串繁简：light 精简、standard 中等、full 与完整版一致。 */
+  cue: 'light' | 'standard' | 'full';
+  values: {
+    commentExcerpts: number;
+    lyricsLines: number;
+    artistContext: boolean;
+    songContext: boolean;
+  };
+}
+
+/** 档位只在这里定义一份；默认档位（标准）必须与 defaults() 完全一致。 */
+export const DETAIL_PRESETS: readonly DetailPreset[] = [
+  {
+    id: 'light', label: '轻量', labelEn: 'Light',
+    note: '评论 3 条 · 歌词 6 行 · 保留歌手资料 · 关闭歌曲百科',
+    noteEn: '3 comments · 6 lyric lines · artist profile on · song wiki off',
+    cue: 'light',
+    values: { commentExcerpts: 3, lyricsLines: 6, artistContext: true, songContext: false },
+  },
+  {
+    id: 'standard', label: '标准', labelEn: 'Standard',
+    note: '评论 10 条 · 歌词 12 行 · 歌手资料与双百科都开',
+    noteEn: '10 comments · 12 lyric lines · artist profile and both song wikis on',
+    cue: 'standard',
+    values: { commentExcerpts: 10, lyricsLines: 12, artistContext: true, songContext: true },
+  },
+  {
+    id: 'detailed', label: '详尽', labelEn: 'Detailed',
+    note: '评论 15 条 · 歌词 20 行 · 歌手资料与双百科都开',
+    noteEn: '15 comments · 20 lyric lines · artist profile and both song wikis on',
+    cue: 'full',
+    values: { commentExcerpts: 15, lyricsLines: 20, artistContext: true, songContext: true },
+  },
+];
+
+/** 首次事件字符量的粗估参数；设置页只作估算，不追求精确。 */
+export const ESTIMATE_CHARS = {
+  cue: { light: 450, standard: 800, detailed: 1400 },
+  comment: 60,
+  lyric: 24,
+  artist: 700,
+  song: 800,
+  base: 400,
+} as const;
+
+/** 外部事件的安全预算（字符）：超出后按优先级裁剪，用户设置不变。 */
+export const EVENT_CHAR_BUDGET = { light: 6000, standard: 10000, detailed: 16000 } as const;
+
+/** 从四项配置反推档位；与任何档位都不完全一致时为 custom。 */
+export function detailLevelOf(cfg: MusicConfig): DetailLevel | 'custom' {
+  const excerpts = commentLimits(cfg).excerpts;
+  const lines = lyricLimits(cfg).lines;
+  const artist = cfg.artistContext !== false;
+  const song = cfg.songContext !== false;
+  const match = DETAIL_PRESETS.find(preset => preset.values.commentExcerpts === excerpts
+    && preset.values.lyricsLines === lines
+    && preset.values.artistContext === artist
+    && preset.values.songContext === song);
+  return match ? match.id : 'custom';
+}
+
+/** 首次切歌事件的粗略字符量：提示串 + 评论 + 歌词 + 百科资料。只用于设置页估算。 */
+export function estimateEventChars(cfg: MusicConfig): { cue: number; total: number } {
+  const level = detailLevelOf(cfg);
+  const cue = ESTIMATE_CHARS.cue[level === 'custom' ? 'standard' : level];
+  const total = cue
+    + commentLimits(cfg).excerpts * ESTIMATE_CHARS.comment
+    + lyricLimits(cfg).lines * ESTIMATE_CHARS.lyric
+    + (cfg.artistContext !== false ? ESTIMATE_CHARS.artist : 0)
+    + (cfg.songContext !== false ? ESTIMATE_CHARS.song : 0)
+    + ESTIMATE_CHARS.base;
+  return { cue, total };
+}
 const owner = 'world:netease-music' as const;
 
 /** 配置按用途拆成多个组，标准配置页会分成短分区；WebUI 的「设置」页再把它们做成可折叠卡片。 */
@@ -265,6 +351,7 @@ export const configGroups: ConfigGroup[] = [
         'worlds.netease-music.cooldownSeconds': { type: 'integer', title: '主动评论最短间隔（秒）', description: '30–3600 秒。间隔越大评论越少；陪听画像会按用户明确要求的互动频率自动缩放实际间隔。仅在曲目稳定且满足间隔时触发，不是定时重复评论。', minimum: 30, maximum: 3600, 'x-hot': true },
         'worlds.netease-music.maxCommentChars': { type: 'integer', title: '评论最大字数', description: '10–500，默认 80。包含标点、数字与外语字符；只约束音乐主动评论，由桌宠模型遵循，不截断其他聊天。', minimum: 10, maximum: 500, 'x-hot': true },
         'worlds.netease-music.commentExcerpts': { type: 'integer', title: '评论参考条数', description: '3–50，默认 10。会先过滤求赞、打卡等低信息评论，再按信息量、点赞和新鲜度排序；条数越多上下文越长。', minimum: 3, maximum: 50, 'x-hot': true },
+        'worlds.netease-music.eventCharBudget': { type: 'integer', title: '事件字符预算', description: '0–32000，默认 0。0＝跟随信息档位（轻量 6000 / 标准 10000 / 详尽 16000 字符）；填大于 0 的数时按该上限裁剪。超出后先少给评论、再截断长文本，并在事件里标记裁剪项，可用工具补读。', minimum: 0, maximum: 32000, 'x-hot': false },
       },
     },
   },

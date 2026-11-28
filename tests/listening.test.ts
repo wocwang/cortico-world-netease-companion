@@ -439,6 +439,113 @@ test('分段事件不重发开场已给的上下文，用 reuse 指明按需读�
   }
 });
 
+test('跨曲目复用：同歌手与短期画像不重复下发，换歌手后重新下发', async () => {
+  const realNow = Date.now;
+  let fake = realNow();
+  Date.now = () => fake;
+  try {
+    const cfg = { ...defaults(), cooldownSeconds: 30, settleSeconds: 2, stateComments: false };
+    const comments = {
+      get: async () => ({ status: 'ok', excerpts: [], songBackground: { status: 'ok', text: '作品背景'.repeat(30) } }),
+      getArtist: async () => ({ status: 'ok', artist: { id: 1, name: '周杰伦', aliases: [], bio: '华语歌手简介'.repeat(40), musicSize: 300, albumSize: 15 },
+        works: [{ title: '七里香', album: '七里香' }], albums: [], background: [] }),
+      lyrics: async () => ({ status: 'unavailable' }),
+    };
+    const world = new MusicWorld(cfg, () => {}, undefined, comments as any);
+    const events: Array<Record<string, any>> = [];
+    (world as any).host = {
+      pushEvent: async (event: Record<string, any>) => { events.push(event); return { cursor: events.length }; },
+      withdrawPending: async () => true,
+    };
+    const settle = async (track: Track) => {
+      const t0 = fake;
+      (world as any).observe({ track });
+      fake = t0 + 5000; (world as any).observe({ track });
+      fake = t0 + 20_000; (world as any).observe({ track });
+      fake = t0 + 23_000; (world as any).observe({ track });
+      await (world as any).tick(fake);
+    };
+    const opening = () => JSON.parse(events.filter(e => e.type === 'netease-music.comment_opportunity').at(-1)!.text);
+    const cue = () => String(events.filter(e => e.type === 'netease-music.comment_requested').at(-1)!.text);
+
+    await settle(media({ title: '晴天', artist: '周杰伦', album: '叶惠美' }));
+    const first = opening();
+    assert.equal(first.phase, 'opening');
+    assert.ok(first.artistContext?.status === 'ok');
+    assert.ok(first.listeningProfile === null || typeof first.listeningProfile === 'object');
+    const sizes = (world as any).eventSizeSnapshot();
+    assert.equal(sizes.status, 'ok');
+    assert.equal(sizes.phase, 'opening');
+    assert.ok(sizes.total > 0 && sizes.cueChars > 0);
+    assert.ok(sizes.sections.some((item: any) => item.key === 'comments' && item.chars > 0));
+
+    fake += 31_000;
+    await settle(media({ title: '七里香', artist: '周杰伦', album: '七里香' }));
+    const second = opening();
+    assert.equal(second.phase, 'opening');
+    assert.equal(second.reuse?.from, 'previous-opening');
+    assert.equal('artistContext' in second, false);
+    assert.equal(second.reuse.read.artistContext, 'music_artist_context');
+    assert.equal('listeningProfile' in second, false);
+    assert.equal(second.reuse.read.listeningProfile, 'music_now_playing');
+    assert.ok(JSON.stringify(second).length < JSON.stringify(first).length);
+    assert.match(cue(), /reuse/);
+
+    fake += 31_000;
+    await settle(media({ title: '起风了', artist: '买辣椒也用券', album: '起风了' }));
+    const third = opening();
+    assert.ok(third.artistContext?.status === 'ok');
+    assert.equal(third.reuse?.omitted?.includes('artistContext') ?? false, false);
+    assert.equal(third.reuse?.read?.artistContext, undefined);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('事件预算裁剪不修改评论与歌手缓存对象', async () => {
+  const realNow = Date.now;
+  let fake = realNow();
+  Date.now = () => fake;
+  try {
+    const cfg = { ...defaults(), settleSeconds: 2, stateComments: false };
+    const shared = {
+      status: 'ok',
+      excerpts: Array.from({ length: 10 }, (_, i) => ({ text: `评论 ${i}：` + '这段旋律让我想起学生时代的雨天。'.repeat(6), kind: 'hot', likes: 10 - i })),
+      songBackground: { status: 'ok', text: '背景'.repeat(5000), wiki: { genres: ['流行'] } },
+    };
+    const sharedArtist = {
+      status: 'ok',
+      artist: { id: 1, name: '周杰伦', aliases: [], bio: '简介'.repeat(3000), musicSize: 300, albumSize: 15 },
+      background: [{ source: '百度百科', kind: 'encyclopedia', text: '资料'.repeat(3000) }],
+    };
+    const comments = { get: async () => shared, getArtist: async () => sharedArtist, lyrics: async () => ({ status: 'unavailable' }) };
+    const world = new MusicWorld(cfg, () => {}, undefined, comments as any);
+    const events: Array<Record<string, any>> = [];
+    (world as any).host = {
+      pushEvent: async (event: Record<string, any>) => { events.push(event); return { cursor: events.length }; },
+      withdrawPending: async () => true,
+    };
+    const track = media({ timeline: false, positionSeconds: 0, durationSeconds: 200 });
+    const t0 = fake;
+    (world as any).observe({ track });
+    fake = t0 + 5000; (world as any).observe({ track });
+    fake = t0 + 20_000; (world as any).observe({ track });
+    fake = t0 + 23_000; (world as any).observe({ track });
+    await (world as any).tick(fake);
+
+    const opening = JSON.parse(events.filter(e => e.type === 'netease-music.comment_opportunity').at(-1)!.text);
+    assert.ok(opening.budget?.trimmed?.length > 0);
+    assert.ok(JSON.stringify(opening).length <= opening.budget.limit);
+    // 缓存对象本身保持不变，后续工具与下一首仍能拿到完整内容。
+    assert.equal(shared.excerpts.length, 10);
+    assert.equal(shared.songBackground.text.length, 10_000);
+    assert.equal(sharedArtist.artist.bio.length, 6000);
+    assert.equal(sharedArtist.background[0].text.length, 6000);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
 test('World 在曲目稳定 10 秒后写入听歌记忆，并通过工具暴露关联', async () => {
   const dir = await temp();
   const realNow = Date.now;
