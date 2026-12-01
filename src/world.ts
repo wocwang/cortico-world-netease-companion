@@ -11,9 +11,11 @@ import {
   listeningLimits, matchPlayer, normalizeConfigPatch, parseAutoBlacklist, parseCustomPlayers, PLAYERS, playerEnv,
   playerOrder, segmentLimits, type MusicConfig,
 } from './config.ts';
-import { WindowsHearing, type HearingSource } from './hearing.ts';
+import { WindowsHearing, UnsupportedHearing, type HearingSource } from './hearing.ts';
 import { analyzeClip } from './cloud-hearing.ts';
 import { WindowsReader, type Reader, type ReaderDiagnostics } from './reader.ts';
+import { DarwinReader, darwinAppStatus, darwinTrack, readDarwinNowPlaying, runDarwinControl } from './darwin-media.ts';
+import { isMac } from './platform.ts';
 import { ListeningState, type Snapshot, type Track } from './state.ts';
 import { NeteaseComments, artistKeys, trackKey, type ArtistProfile, type CommentProvider, type CommentReference } from './comments.ts';
 import { briefLyrics, currentIndex, lyricsLabel, type LyricsReference } from './lyrics.ts';
@@ -149,8 +151,8 @@ export class MusicWorld implements World {
   constructor(private cfg: MusicConfig, private persist: (patch: Partial<MusicConfig>) => void, reader?: Reader,
     private comments: CommentProvider = new NeteaseComments(), preferencesDir = '', hearing?: HearingSource,
     private secrets?: { getKey(): string; storeKey(value: string): void; restart?(): void }) {
-    this.reader = reader ?? new WindowsReader(cfg);
-    this.hearing = hearing ?? new WindowsHearing();
+    this.reader = reader ?? (isMac() ? new DarwinReader() : new WindowsReader(cfg));
+    this.hearing = hearing ?? (isMac() ? new UnsupportedHearing() : new WindowsHearing());
     this.localDir = preferencesDir;
     if (preferencesDir) {
       const memory = () => this.memoryDir();
@@ -440,6 +442,7 @@ export class MusicWorld implements World {
     if (!current) return '等待音乐播放器（未打开或无曲目）';
     if (Date.now() - this.state.observedAt > 10_000) return '信息过期，等待重连';
     if (current.status === 'paused') return '已暂停';
+    if (current.method === 'mediaremote') return current.timeline === false ? 'macOS 正在播放 · 无进度' : 'macOS 正在播放';
     return current.timeline === false ? `${current.method} · 无进度` : current.method;
   }
   private async genreMap(): Promise<Map<string, string[]>> {
@@ -608,6 +611,22 @@ export class MusicWorld implements World {
       },
       groups: configGroups.map(group => {
         const kind = group.id.slice(group.id.lastIndexOf(':') + 1);
+        // macOS 只有系统级「正在播放」，没有播放器优先级、窗口降级与音频回环。
+        if (isMac() && (kind === 'reader' || kind === 'hearing')) {
+          const reading = kind === 'reader';
+          return {
+            id: group.id, kind,
+            title: reading ? '媒体读取' : '音频陪听',
+            description: reading
+              ? 'macOS 使用系统「正在播放」自动读取，无需选择播放器；窗口标题降级、通用识别与播放器优先级不适用。'
+              : 'macOS 暂不支持系统音频采集，音频陪听与外部听歌模型不会运行；文字评论、歌词与百科不受影响。',
+            fields: [{
+              key: reading ? 'macReader' : 'macHearing', title: '当前状态', type: 'info',
+              value: reading ? '系统「正在播放」（MediaRemote）' : this.audioStatus(),
+              description: '', minimum: null, maximum: null, hot: true,
+            }],
+          };
+        }
         const players = kind === 'reader'
           ? [
             ...PLAYERS.map(player => ({
@@ -671,6 +690,7 @@ export class MusicWorld implements World {
     };
   }
   private audioStatus(): string {
+    if (isMac()) return 'macOS 暂不支持系统音频采集；文字评论、歌词与百科不受影响';
     const parts: string[] = [];
     if (this.cfg.audioHearing === true) {
       const accepts = this.host?.modelFacts?.accepts('audio/wav') === true;
@@ -683,6 +703,7 @@ export class MusicWorld implements World {
   }
   /** 「连接检查」只读本机进程、卸载表与 SMTC 会话，不修改任何第三方配置。 */
   private async connectionStatus(): Promise<unknown> {
+    if (isMac()) return this.macConnectionStatus();
     try {
       const { stdout } = await execFileAsync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive',
         '-ExecutionPolicy', 'Bypass', '-File', fileURLToPath(new URL('../scripts/smtc-status.ps1', import.meta.url))],
@@ -751,7 +772,34 @@ export class MusicWorld implements World {
       return { apps: [], sessions: [], error: error instanceof Error ? error.message : String(error) };
     }
   }
-  /** 「连接检查」里保存一个清单外播放器：追加到优先级末尾，并顺带解除同名黑名单。 */
+  /** macOS「连接检查」：应用安装/运行状态 + 系统「正在播放」。 */
+  private async macConnectionStatus(): Promise<unknown> {
+    try {
+      const [apps, now] = await Promise.all([darwinAppStatus(), readDarwinNowPlaying()]);
+      const track = darwinTrack(now);
+      const player = track?.player ? PLAYERS.find(item => item.id === track.player) : undefined;
+      const sessions = track ? [{
+        app: track.app, player: track.player ?? null,
+        official: player !== undefined, saved: false, blocked: false, savable: false,
+        hasTitle: true, playing: track.status === 'playing',
+        auto: false, waiting: false, supported: true,
+        status: track.status, title: track.title, artist: track.artist, album: track.album, type: 'Music',
+        label: player?.label ?? track.app,
+      }] : [];
+      return {
+        apps: apps.map(app => ({ ...app, supported: PLAYERS.some(item => item.id === app.id), timeline: true })),
+        sessions,
+        error: now.error ?? '',
+        platform: 'darwin',
+        currentPlayer: this.state.current?.player ?? null,
+        currentTrack: this.state.current
+          ? `${this.state.current.title}${this.state.current.artist ? ' - ' + this.state.current.artist : ''}`
+          : '',
+      };
+    } catch (error) {
+      return { apps: [], sessions: [], error: error instanceof Error ? error.message : String(error), platform: 'darwin' };
+    }
+  }
   private saveCustomPlayer(value: unknown): unknown {
     const app = String(value ?? '').trim();
     if (!app) throw new Error('缺少应用 ID');
@@ -803,6 +851,7 @@ export class MusicWorld implements World {
     const diagnostics: ReaderDiagnostics | null = this.reader.diagnostics?.() ?? null;
     return {
       status: 'ok',
+      platform: isMac() ? 'darwin' : process.platform,
       reading: this.readingLabel(),
       error: this.error || null,
       priority,
@@ -837,8 +886,12 @@ export class MusicWorld implements World {
       // 顶部徽章不随运行状态刷新，已移除；状态统一由「实时状态」面板每 2 秒读取。
       panels: [
         { id: 'live-status', title: '实时状态', description: '每 2 秒刷新读取状态、当前曲目、评论区与歌手资料' },
-        { id: 'connection-check', title: '连接检查', description: '检测音乐软件安装、运行状态与 SMTC 会话，并给出开启指引' },
-        { id: 'reader-diagnostics', title: '读取诊断', description: '查看读取器命中的播放器、全部 SMTC 会话与窗口候选，并可单独重启读取器' },
+        { id: 'connection-check', title: '连接检查', description: isMac()
+          ? '查看系统「正在播放」、播放器安装与运行状态'
+          : '检测音乐软件安装、运行状态与 SMTC 会话，并给出开启指引' },
+        { id: 'reader-diagnostics', title: '读取诊断', description: isMac()
+          ? '查看系统「正在播放」读取器状态与最近一次读取结果，并可单独重启读取器'
+          : '查看读取器命中的播放器、全部 SMTC 会话与窗口候选，并可单独重启读取器' },
         { id: 'listening-ranking', title: '听歌排名', description: '按播放次数排列的常听歌曲与歌手，数量随配置上限' },
         { id: 'profile-analysis', title: '个人画像', description: '按天汇总的听歌节奏、常听歌手、循环曲、播放器占比与口味画像' },
         { id: 'data-overview', title: '数据一览', description: '查看各数据文件的用途、大小与位置，可把本机记忆迁到当前目录，或从另一个文件夹合并/替换导入记忆' },
@@ -911,7 +964,7 @@ export class MusicWorld implements World {
           reading: this.readingLabel(),
           track: this.state.current ? `${this.state.current.title}${this.state.current.artist ? ' - ' + this.state.current.artist : ''}` : '无',
           playback: this.state.current?.status ?? 'unknown',
-          method: this.state.current?.method ?? '',
+          method: this.state.current?.method === 'mediaremote' ? '系统「正在播放」' : (this.state.current?.method ?? ''),
           commentary: this.cfg.commentary ? '开启' : '安静',
           segments: this.cfg.segmentComments === true
             ? `${segmentLimits(this.cfg).count} 段${this.cfg.segmentEverySeconds ? ` · 无位置时每 ${this.cfg.segmentEverySeconds} 秒` : ' · 只按播放位置'}`
@@ -1017,12 +1070,14 @@ export class MusicWorld implements World {
           return JSON.stringify({ status: 'disabled', reason: '播放控制未开启；需要在 World 设置中允许替用户暂停/切歌' });
         const current = this.state.current;
         const player = current?.player ? PLAYERS.find(item => item.id === current.player) : undefined;
-        const result = await runControl(action as ControlAction, {
-          match: current?.app ?? '',
-          player: current?.player ?? '',
-          session: player?.session ?? '',
-          priority: playerEnv(this.cfg.playerPriority),
-        });
+        const result = isMac()
+          ? await runDarwinControl(action as ControlAction)
+          : await runControl(action as ControlAction, {
+            match: current?.app ?? '',
+            player: current?.player ?? '',
+            session: player?.session ?? '',
+            priority: playerEnv(this.cfg.playerPriority),
+          });
         return JSON.stringify({ status: result.ok ? 'ok' : 'unavailable', action, ...result });
       }
       if (decl.name === 'music_pick') {

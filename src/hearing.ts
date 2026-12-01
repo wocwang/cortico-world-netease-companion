@@ -26,6 +26,12 @@ export interface HearingSource {
   stop(): Promise<void>;
 }
 
+/** 不支持系统音频的平台（目前是 macOS）：明确返回空，不假装采集。 */
+export class UnsupportedHearing implements HearingSource {
+  async capture(): Promise<AudioClip | null> { return null; }
+  async stop(): Promise<void> { /* 没有需要释放的资源 */ }
+}
+
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 /** 从 WAV 头算实际时长；采样率不一定是 48k。 */

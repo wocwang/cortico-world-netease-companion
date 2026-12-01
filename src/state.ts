@@ -8,7 +8,8 @@ export interface Track {
   /** 官方播放器 id；窗口标题兜底时也能标出来源。 */
   player?: string;
   status: 'playing' | 'paused' | 'unknown';
-  method: 'smtc' | 'window-title';
+  /** smtc / window-title 来自 Windows；mediaremote 来自 macOS 系统「正在播放」。 */
+  method: 'smtc' | 'window-title' | 'mediaremote';
   /** 播放器是否提供了播放位置/时长；false 表示分段只能按时间估算。 */
   timeline?: boolean;
   positionSeconds?: number;
@@ -38,7 +39,7 @@ export function parseSnapshot(input: unknown): Snapshot {
   if (!raw.track || typeof raw.track !== 'object') throw new Error('Missing track');
   const t = raw.track as Record<string, unknown>;
   const title = clean(t.title);
-  if (!title || !['smtc', 'window-title'].includes(String(t.method))) throw new Error('Invalid track');
+  if (!title || !['smtc', 'window-title', 'mediaremote'].includes(String(t.method))) throw new Error('Invalid track');
   return { track: { title, artist: clean(t.artist), album: clean(t.album), app: clean(t.app),
     ...(typeof t.player === 'string' && t.player ? { player: clean(t.player) } : {}),
     status: t.status === 'playing' || t.status === 'paused' ? t.status : 'unknown',

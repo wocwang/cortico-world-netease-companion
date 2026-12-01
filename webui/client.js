@@ -117,6 +117,8 @@ export default {
         const onOff = value => value === true ? text.on : value === false ? text.off : '—';
         const summary = group => {
           const get = key => valueOf(group, key);
+          if (Array.isArray(group.fields) && group.fields.length === 1 && group.fields[0].type === 'info')
+            return String(group.fields[0].value ?? '');
           const estimate = detailEstimate();
           switch (group.kind) {
             case 'commentary':
@@ -471,14 +473,15 @@ export default {
           unblock: zh ? '移出黑名单' : 'Unblock',
           actions: zh ? '操作' : 'Action',
           readingNow: zh ? '正在读取' : 'Reading now',
-          sessions: zh ? '当前 SMTC 会话' : 'SMTC sessions',
-          sessionsDesc: zh ? 'Windows 当前暴露的媒体会话，未匹配到官方播放器时也会列在这里' : 'Media sessions Windows currently exposes, including apps outside the official players',
-          empty: zh ? '当前没有可用的 SMTC 会话' : 'No SMTC session available',
-          checked: time => zh ? `检测于 ${time}，仅读取本机进程、安装信息与 SMTC 会话。` : `Checked ${time}; local processes, installs and SMTC sessions only.`,
+          sessions: zh ? '当前媒体会话' : 'Media sessions',
+          sessionsDesc: zh ? '系统当前暴露的媒体会话；macOS 下为系统「正在播放」' : 'Media sessions the system exposes; on macOS this is the system Now Playing session',
+          empty: zh ? '当前没有可用的媒体会话' : 'No media session available',
+          checked: time => zh ? `检测于 ${time}，仅读取本机进程、安装信息与媒体会话。` : `Checked ${time}; local processes, installs and media sessions only.`,
           failed: msg => zh ? `检测失败：${msg}` : `Check failed: ${msg}`,
-          notInstalled: zh ? '未检测到安装。安装后在音乐软件中开启 SMTC，播放一首歌再重新检测。' : 'Not installed. Install it, enable SMTC in the music app, play a track and recheck.',
+          notInstalled: zh ? '未检测到安装。安装后播放一首歌再重新检测。' : 'Not installed. Install it, play a track and recheck.',
           notRunning: zh ? '已安装但当前未运行。打开音乐软件并播放一首歌后重新检测。' : 'Installed but not running. Open the music app, play a track and recheck.',
-          connectedHint: zh ? '已检测到 SMTC 会话。如果「实时状态」仍显示无曲目，请检查「设置」里的媒体会话应用名匹配。' : 'An SMTC session is visible. If Live status still shows no track, check the media session app pattern in Settings.',
+          connectedHint: zh ? '已检测到媒体会话。如果「实时状态」仍显示无曲目，请到「读取诊断」重启读取器。' : 'A media session is visible. If Live status still shows no track, restart the reader from Reader diagnostics.',
+          macHint: zh ? '播放一首歌后再检测；macOS 通过系统「正在播放」读取，通常不需要额外开关。' : 'Play a track and recheck; macOS reads the system Now Playing session, usually with no extra toggle.',
           qqHint: zh ? '在 QQ 音乐「设置 → 常规设置 → 通知」勾选「显示系统媒体传输控件（SMTC）」，然后重启 QQ 音乐再检测。' : 'In QQ Music, open Settings → General → Notifications and enable "Show system media transport controls (SMTC)", then restart QQ Music and recheck.',
           neteaseHint: zh ? '网易云音乐较新版本默认开启 SMTC。若未检测到，请更新到最新版，并在设置中查找「系统媒体控制 / SMTC」相关选项，重启客户端后再检测。' : 'Recent NetEase Cloud Music versions enable SMTC by default. If no session appears, update the client, look for a system media / SMTC option in its settings, then restart and recheck.',
         };
@@ -496,7 +499,7 @@ export default {
         bar.append(ui.h('span', 'grow'), ui.button(text.recheck, { size: 'sm', onClick: () => void load() }));
         ctx.root.append(bar, summary, appsHost, sessionSection, status);
 
-        let state = { apps: [], sessions: [], error: '', currentPlayer: null, currentTrack: '' };
+        let state = { apps: [], sessions: [], error: '', currentPlayer: null, currentTrack: '', platform: '' };
 
         const appName = app => (zh ? app.label : app.labelEn) || app.name || app.id;
         const hasSession = app => (state.sessions || []).some(session => session.player === app.id);
@@ -511,7 +514,7 @@ export default {
           if (!app.installed) return text.notInstalled;
           if (!app.running) return text.notRunning;
           if (hasSession(app)) return text.connectedHint;
-          return (zh ? app.note : app.noteEn) || text.neteaseHint;
+          return (zh ? app.note : app.noteEn) || (state.platform === 'darwin' ? text.macHint : text.neteaseHint);
         };
 
         const draw = data => {
@@ -521,6 +524,7 @@ export default {
             error: data?.error ? String(data.error) : '',
             currentPlayer: data?.currentPlayer ? String(data.currentPlayer) : null,
             currentTrack: data?.currentTrack ? String(data.currentTrack) : '',
+            platform: data?.platform ? String(data.platform) : '',
           };
           summary.replaceChildren(ui.statgrid([
             { k: text.installed, v: state.apps.filter(app => app.installed).length, unit: zh ? '个' : '', accent: true },
@@ -611,8 +615,9 @@ export default {
           reader: zh ? '读取器' : 'Reader',
           running: zh ? '运行中' : 'Running',
           stopped: zh ? '未运行' : 'Stopped',
-          sessions: zh ? 'SMTC 会话' : 'SMTC sessions',
+          sessions: zh ? '媒体会话' : 'Media sessions',
           windows: zh ? '窗口候选' : 'Window candidates',
+          sessionsDesc: zh ? '系统当前暴露的媒体会话；macOS 下为系统「正在播放」' : 'Media sessions the system exposes; on macOS this is the system Now Playing session',
           reading: zh ? '读取状态' : 'Reading',
           track: zh ? '当前曲目' : 'Track',
           player: zh ? '播放器' : 'Player',
@@ -629,7 +634,7 @@ export default {
           none: zh ? '无' : 'None',
           timeline: zh ? '有时间轴' : 'Timeline',
           noTimeline: zh ? '无进度' : 'No timeline',
-          emptySessions: zh ? '没有官方播放器的 SMTC 会话' : 'No official-player SMTC session',
+          emptySessions: zh ? '没有可用的媒体会话' : 'No media session',
           emptyWindows: zh ? '没有窗口标题候选' : 'No window-title candidate',
           currentEmpty: zh ? '尚未读取到当前曲目' : 'No current track yet',
           invalid: ids => zh
@@ -643,6 +648,7 @@ export default {
             'priority-paused': zh ? '按优先级选择暂停会话' : 'Priority picked a paused session',
             'window-sticky': zh ? '保持当前窗口标题来源' : 'Keep current window-title source',
             'window-priority': zh ? '按优先级选择窗口标题' : 'Priority picked a window title',
+            mediaramote: zh ? '系统「正在播放」' : 'System Now Playing',
           };
           return labels[reason] || reason || text.none;
         };
@@ -662,7 +668,7 @@ export default {
           head: zh ? ['播放器', '进程', '窗口标题'] : ['Player', 'Process', 'Window title'],
           maxHeight: '18vh',
         });
-        const sessionSection = ui.section(text.sessions, text.priorityDesc);
+        const sessionSection = ui.section(text.sessions, text.sessionsDesc);
         const windowSection = ui.section(text.windows);
         sessionSection.append(priorityRow, sessions.el);
         windowSection.append(windows.el);
@@ -687,22 +693,24 @@ export default {
           const priority = Array.isArray(data?.priority) ? data.priority : [];
           const sessionRows = Array.isArray(reader?.sessions) ? reader.sessions : [];
           const windowRows = Array.isArray(reader?.windows) ? reader.windows : [];
+          const mac = data?.platform === 'darwin';
           summary.replaceChildren(ui.statgrid([
             { k: text.reader, v: reader ? (reader.running ? text.running : text.stopped) : text.stopped, accent: true },
             { k: text.sessions, v: sessionRows.length, unit: zh ? '个' : '' },
-            { k: text.windows, v: windowRows.length, unit: zh ? '个' : '' },
+            ...(mac ? [] : [{ k: text.windows, v: windowRows.length, unit: zh ? '个' : '' }]),
           ]));
           const current = data?.current;
           currentHost.replaceChildren(current ? ui.kv([
             { k: text.reading, v: data.reading || '-' },
             { k: text.track, v: `${current.title}${current.artist ? ' - ' + current.artist : ''}` },
             { k: text.player, v: current.playerLabel || playerName(priority, current.player) },
-            { k: text.source, v: current.method || '-' },
+            { k: text.source, v: current.method === 'mediaremote' ? (zh ? '系统「正在播放」' : 'System Now Playing') : (current.method || '-') },
             { k: text.observed, v: data.observedAt ? new Date(data.observedAt).toLocaleTimeString() : '-' },
             { k: text.updated, v: reader?.updatedAt ? new Date(reader.updatedAt).toLocaleTimeString() : '-' },
           ]) : ui.placeholder(text.currentEmpty));
 
           priorityRow.replaceChildren();
+          priorityRow.style.display = mac ? 'none' : '';
           for (const [index, item] of priority.entries()) {
             const pill = ui.pill(`${index + 1} ${zh ? item.label : item.labelEn}`, 'plain');
             priorityRow.append(pill);
@@ -718,17 +726,21 @@ export default {
             ]);
           }
           windows.clear(windowRows.length ? '' : text.emptyWindows);
+          windowSection.style.display = mac ? 'none' : '';
           for (const window of windowRows) {
             windows.addRow([playerName(priority, window.player), window.app || '-', window.title || '-']);
           }
           const selection = reader?.selection;
           const selector = reader?.selector || {};
-          selectionHost.replaceChildren(ui.kv([
+          const selectionRows = [
             { k: text.selected, v: selection ? `${playerName(priority, selection.player)} · ${selection.app}` : text.none },
             { k: text.reason, v: reasonLabel(selection?.reason) },
+          ];
+          if (!mac) selectionRows.push(
             { k: text.sticky, v: selector.sticky ? `${playerName(priority, selector.sticky.player)} · ${selector.sticky.app}（${selector.sticky.method}）` : text.none },
             { k: text.pending, v: selector.pending ? `${playerName(priority, selector.pending.player)} · ${selector.pending.app}（${selector.pending.count}）` : text.none },
-          ]));
+          );
+          selectionHost.replaceChildren(ui.kv(selectionRows));
           const invalid = Array.isArray(reader?.invalidPlayers) ? reader.invalidPlayers : [];
           if (invalid.length) {
             warning.classList.add('bad');

@@ -1,12 +1,12 @@
 import { isAutoPlayer, isBlacklistedApp, playerOrder } from './config.ts';
 import type { SessionCandidate, Track, WindowCandidate } from './state.ts';
 
-export type SelectionReason = 'sticky' | 'priority-playing' | 'priority-paused' | 'window-sticky' | 'window-priority';
+export type SelectionReason = 'sticky' | 'priority-playing' | 'priority-paused' | 'window-sticky' | 'window-priority' | 'mediaremote';
 
 export interface StickySelection {
   player: string;
   app: string;
-  method: 'smtc' | 'window-title';
+  method: 'smtc' | 'window-title' | 'mediaremote';
 }
 
 export interface Selection {
@@ -14,7 +14,7 @@ export interface Selection {
   reason: SelectionReason;
   player: string;
   app: string;
-  method: 'smtc' | 'window-title';
+  method: 'smtc' | 'window-title' | 'mediaremote';
 }
 
 export interface SelectorState {

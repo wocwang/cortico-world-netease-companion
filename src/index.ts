@@ -1,12 +1,13 @@
 import { join } from 'node:path';
 import { describeTools, type WorldDefinition } from 'cortico/world.ts';
 import { defaults, customPlayerIds, parseCustomPlayers, playerOrder, type MusicConfig } from './config.ts';
+import { isSupported } from './platform.ts';
 import { MusicWorld, toolDecls } from './world.ts';
 
 const definition: WorldDefinition<MusicConfig> = {
   id: 'netease-music', label: '听搭子', defaults,
   preflight(ctx) {
-    if (process.platform !== 'win32') throw new Error('此版本需要 Windows 10 1809+ / Windows 11');
+    if (!isSupported()) throw new Error('此版本支持 Windows 10 1809+ / Windows 11 与 macOS 13+');
     const customPlayers = parseCustomPlayers(ctx.cfg.customPlayers);
     if (JSON.stringify(customPlayers) !== JSON.stringify(ctx.cfg.customPlayers ?? [])) ctx.persist({ customPlayers });
     // 优先级只保留官方项与仍然保存着的自定义项；旧配置自动补齐，删除后不留残项。
