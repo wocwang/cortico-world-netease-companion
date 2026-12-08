@@ -167,6 +167,28 @@ test('听歌记忆支持一次累加多次循环', async () => {
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+test('没有歌手的播放不进入歌手排名，但仍计入总数与播放器', async () => {
+  const dir = await temp();
+  try {
+    const store = new ListeningMemoryStore(dir);
+    const at = Date.parse('2026-10-25T10:00:00Z');
+    await store.record({ title: '视频 A', artist: '', album: '', app: 'MSEdge' }, at, 2);
+    await store.record({ title: '晴天', artist: '周杰伦', album: '叶惠美', app: 'cloudmusic.exe' }, at, 3);
+    const view = await store.view();
+    assert.equal(view.totalPlays, 5);
+    assert.deepEqual(view.topArtists.map(a => a.name), ['周杰伦']);
+    const ranking = await store.ranking();
+    assert.deepEqual(ranking.artists.map(a => a.name), ['周杰伦']);
+    assert.equal(ranking.storedArtists, 1);
+    const history = await store.history(30);
+    assert.deepEqual(history.days[0].artists.map(a => a.name), ['周杰伦']);
+    const stats = await store.playerStats();
+    assert.equal(stats.find(item => item.app === 'MSEdge')?.plays, 2);
+    assert.deepEqual(stats.find(item => item.app === 'MSEdge')?.topArtists, []);
+    assert.deepEqual(stats.find(item => item.app === 'cloudmusic.exe')?.topArtists, [{ name: '周杰伦', count: 3 }]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test('按保留天数清理旧记录，并重建累计排名', async () => {
   const dir = await temp();
   try {

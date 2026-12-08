@@ -4,7 +4,7 @@ import { TrackSelector } from '../src/selection.ts';
 import { autoPlayerId } from '../src/config.ts';
 import { parseCandidates, type SessionCandidate, type WindowCandidate } from '../src/state.ts';
 
-const priority = ['netease', 'qq', 'kugou', 'kuwo', 'spotify'];
+const priority = ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify'];
 const auto = { enabled: true, blacklist: [] as string[] };
 
 const session = (player: string, over: Partial<SessionCandidate> = {}): SessionCandidate => ({
@@ -182,13 +182,13 @@ test('没有 SMTC 会话时按优先级选择窗口标题，并保持窗口来�
   assert.equal(kept?.reason, 'window-sticky');
 });
 
-const fullPriority = ['netease', 'qq', 'kugou', 'kuwo', 'spotify', 'apple'];
+const fullPriority = ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple'];
 const unknown = session(autoPlayerId('foo.exe'), { app: 'foo.exe' });
 
 // 1.20.0 的通用识别不得改变官方清单原有的优先级、粘性与窗口兜底。
 for (const enabled of [false, true]) {
   const autoOptions = { enabled, blacklist: [] as string[] };
-  test(`通用识别${enabled ? '开' : '关'}时六个官方播放器仍按优先级选择`, () => {
+  test(`通用识别${enabled ? '开' : '关'}时七个官方播放器仍按优先级选择`, () => {
     const all = fullPriority.map(player => session(player));
     assert.equal(new TrackSelector().select(fullPriority, all, [], autoOptions)?.player, 'netease');
     assert.equal(new TrackSelector().select(fullPriority,

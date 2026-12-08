@@ -1,5 +1,21 @@
 import type { ConfigGroup, ConfigProperty } from 'cortico/core/types.ts';
 
+/** 外部听歌模型的提示词档位；raw 是实验功能，只发音频、接受散文回答。 */
+export type HearingDetail = 'brief' | 'standard' | 'professional' | 'raw';
+
+export const HEARING_DETAILS: ReadonlyArray<{
+  id: HearingDetail; label: string; labelEn: string; note: string; noteEn: string;
+}> = [
+  { id: 'brief', label: '简略', labelEn: 'Brief',
+    note: '一句话，最多 40 字；乐器等字段留空。', noteEn: 'One sentence, up to 40 characters; other fields empty.' },
+  { id: 'standard', label: '标准', labelEn: 'Standard',
+    note: '默认；一句概括加乐器、声部、调性与速度。', noteEn: 'Default; one summary plus instruments, voices, tonic and tempo.' },
+  { id: 'professional', label: '专业', labelEn: 'Professional',
+    note: '两三句，补充曲风、编曲、录音质感与人声处理。', noteEn: 'Two or three sentences covering style, arrangement, recording and vocals.' },
+  { id: 'raw', label: '原样（实验）', labelEn: 'Raw (experimental)',
+    note: '只发音频、不发提示词；回答按纯文本截断到 300 字。', noteEn: 'Audio only, no prompt; prose is truncated to 300 characters.' },
+];
+
 export interface MusicConfig {
   enabled: boolean;
   commentary: boolean;
@@ -50,10 +66,14 @@ export interface MusicConfig {
   audioClipSeconds: number;
   /** 分段事件是否也附带音频；关闭时只有开场带。 */
   audioSegments: boolean;
+  /** 允许用户要求时进行会话式听音；默认关闭。 */
+  listenSession: boolean;
   /** 外部听歌模型：把切片发给一个 OpenAI 兼容的音频端点，换回文字分析。 */
   hearingModel: boolean;
   hearingBaseUrl: string;
   hearingModelName: string;
+  /** 外部听歌模型的提示词档位；标准档保持原有的结构化 JSON。 */
+  hearingDetail: HearingDetail;
 }
 export interface PlayerDef {
   id: string;
@@ -85,6 +105,9 @@ export const PLAYERS: readonly PlayerDef[] = [
   { id: 'kuwo', label: '酷我音乐', labelEn: 'Kuwo Music', session: 'kuwo|kwmusic', window: 'kwmusic|kuwo', timeline: false,
     note: '媒体会话不稳定，通常退回窗口标题读取，只能取「歌名 - 歌手」；无法确认暂停与播放进度。',
     noteEn: 'Media sessions are unreliable, so it usually falls back to the window title, which only yields "title - artist" and cannot confirm pause or progress.' },
+  { id: 'qishui', label: '汽水音乐', labelEn: 'Qishui Music', session: 'sodamusic|qishui|soda[\\s._-]?music|\\u6c7d\\u6c34', window: 'sodamusic|qishui', timeline: true,
+    note: '原生 SMTC 提供曲目、状态与播放进度；曲库偏抖音热歌，评论、百科与歌词通过网易云/QQ 数据补充，未匹配时只做普通陪听。',
+    noteEn: 'Native SMTC exposes track, state and progress; its Douyin-focused catalogue is matched through NetEase/QQ data and falls back to plain companionship when unmatched.' },
   { id: 'spotify', label: 'Spotify', labelEn: 'Spotify', session: 'spotify', window: 'spotify', timeline: true, international: true,
     note: '通常提供完整 SMTC；评论与歌词仍按中文曲库匹配，未匹配时只做普通陪听。',
     noteEn: 'Usually exposes full SMTC; comments and lyrics still match Chinese catalogues and fall back to plain companionship when unmatched.' },
@@ -210,8 +233,9 @@ export const defaults = (): MusicConfig => ({
   listeningRankTrackRange: 100, listeningRankArtistRange: 30,
   memoryDir: '', soulEnabled: true, relayPick: true,
   audioHearing: false, audioClipSeconds: 10, audioSegments: false,
+  listenSession: false,
   hearingModel: false, hearingBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-  hearingModelName: 'qwen-omni-turbo',
+  hearingModelName: 'qwen-omni-turbo', hearingDetail: 'standard',
 });
 export function listeningLimits(cfg: MusicConfig): { tracks: number; artists: number; rankTracks: number; rankArtists: number } {
   const bounded = (value: number, fallback: number, min: number, max: number) =>
@@ -333,7 +357,7 @@ const owner = 'world:netease-music' as const;
 export const configGroups: ConfigGroup[] = [
   {
     id: 'world:netease-music:commentary', owner, schema: {
-      type: 'object', title: '陪听与评论', description: '目前支持网易云音乐、QQ 音乐、酷狗音乐、酷我音乐、Spotify 与 Apple Music；评论、歌曲百科、歌手资料和歌词通过网易云数据补充，其他平台独家内容可能无法匹配；搜歌会同时查询网易云与 QQ 音乐。',
+      type: 'object', title: '陪听与评论', description: '目前支持网易云音乐、QQ 音乐、酷狗音乐、酷我音乐、汽水音乐、Spotify 与 Apple Music；评论、歌曲百科、歌手资料和歌词通过网易云数据补充，其他平台独家内容可能无法匹配；搜歌会同时查询网易云与 QQ 音乐。',
       properties: {
         'worlds.netease-music.commentary': { type: 'boolean', title: '允许切歌评论', 'x-hot': true },
         'worlds.netease-music.announceTracks': { type: 'boolean', title: '切歌报幕', description: '新歌稳定后先用半句自然报出歌名/歌手，再说感受；信息缺失或不确定时不硬报。', 'x-hot': true },
@@ -414,9 +438,11 @@ export const configGroups: ConfigGroup[] = [
         'worlds.netease-music.audioHearing': { type: 'boolean', title: '音频陪听（重启生效）', description: '默认关闭。开启后，主动评论会附带最近几秒的系统声音（WASAPI 回环），只有当前端点支持音频输入（如开了多模态的 Gemini）时才采集；音频只随本次请求发给你配置的模型服务，临时文件用完即删。不支持音频的端点只按文字评论。', 'x-hot': false },
         'worlds.netease-music.audioClipSeconds': { type: 'integer', title: '音频切片长度（秒）', description: '5–30，默认 10。只保留最近这么久的系统声音；越长越贵，也越容易把系统提示音带进去。', minimum: 5, maximum: 30, 'x-hot': false },
         'worlds.netease-music.audioSegments': { type: 'boolean', title: '分段也附带音频', description: '默认关闭。关闭时只有开场评论带音频，分段只按文字与歌词；开启后每个分段事件也会附一段最近的系统声音。', 'x-hot': false },
+        'worlds.netease-music.listenSession': { type: 'boolean', title: '允许会话式听音', description: '默认关闭。开启后，用户明确要求时可以按间隔连续截取系统声音陪你听/评论；只对当前歌曲或视频生效，换歌或换视频自动停止。关闭时桌宠会说明未开启。', 'x-hot': false },
         'worlds.netease-music.hearingModel': { type: 'boolean', title: '外部听歌模型（重启生效）', description: '默认关闭。开启后把同一段音频切片发给下面配置的 OpenAI 兼容音频端点，换回简短的文字分析（调性/乐器/人声片段）放进评论事件；需要另填密钥。与「音频陪听」相互独立，可只开一个。', 'x-hot': false },
         'worlds.netease-music.hearingBaseUrl': { type: 'string', title: '外部听歌模型地址', description: 'OpenAI 兼容地址，默认阿里云百炼 compatible-mode；会请求 /chat/completions。', 'x-hot': false },
         'worlds.netease-music.hearingModelName': { type: 'string', title: '外部听歌模型名称', description: '默认 qwen-omni-turbo；也可填其他支持音频输入的模型。', 'x-hot': false },
+        'worlds.netease-music.hearingDetail': { type: 'string', title: '提示词档位', enum: HEARING_DETAILS.map(item => item.id), description: '简略＝一句话；标准＝默认的结构化字段；专业＝补充曲风、编曲与录音质感；原样（实验）＝只发音频、不发提示词，回答按纯文本截断。', 'x-hot': false },
       },
     },
   },
@@ -436,9 +462,11 @@ export function normalizeConfigPatch(values: Record<string, unknown>, options: {
     if (!prop) continue;
     if (prop.type === 'boolean') { patch[key] = raw === true; continue; }
     if (prop.type === 'string') {
-      const value = String(raw ?? '');
-      patch[key] = key === 'memoryDir' ? value.trim().slice(0, 300)
-        : key === 'autoBlacklist' ? value.trim().slice(0, 500) : value;
+      const rawValue = String(raw ?? '');
+      const value = key === 'memoryDir' ? rawValue.trim().slice(0, 300)
+        : key === 'autoBlacklist' ? rawValue.trim().slice(0, 500) : rawValue;
+      if (prop.enum && !prop.enum.includes(value)) throw new Error(`「${prop.title}」不是有效选项`);
+      patch[key] = value;
       continue;
     }
     if (prop.type === 'array') {

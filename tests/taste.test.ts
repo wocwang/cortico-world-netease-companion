@@ -42,6 +42,26 @@ test('口味档案汇总常听歌手、曲风、循环曲、时段、播放器�
   assert.match(taste.summary, /5 次播放/);
 });
 
+test('未知歌手不进入常听歌手，占比按有歌手的播放计算', () => {
+  const withUnknown: ListeningHistory = {
+    status: 'ok', totalPlays: 10,
+    days: [{
+      date: '2026-10-28', plays: 10, tracks: [],
+      artists: [
+        { name: '未知歌手', count: 6, lastAt: '2026-10-28T10:00:00.000Z' },
+        { name: '周杰伦', count: 4, lastAt: '2026-10-28T11:00:00.000Z' },
+      ],
+      hours: Array(24).fill(0),
+      players: [],
+    }],
+  };
+  const taste = buildTaste(withUnknown, 30, 0);
+  assert.equal(taste.totalPlays, 10);
+  assert.deepEqual(taste.topArtists.map(item => item.name), ['周杰伦']);
+  assert.ok(taste.tags.includes('常听周杰伦'));
+  assert.equal(taste.tags.includes('多元歌手'), false);
+});
+
 test('没有逐日记录时用累计排名兜底常听歌手、循环曲与曲风', () => {
   const genreMap = new Map([[JSON.stringify(['晴天', '周杰伦', '叶惠美']), ['流行', '华语']]]);
   const taste = buildTaste({ status: 'empty', totalPlays: 0, days: [] }, 30, 0, genreMap, {

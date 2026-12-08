@@ -30,7 +30,7 @@ test('读取器按优先级把官方播放器清单传给 PowerShell', async () 
   assert.equal(captured.cmd, 'powershell.exe');
   assert.match(captured.args.join(' '), /media-session\.ps1/);
   const players = JSON.parse(captured.opts.env.MUSIC_PLAYER_ORDER);
-  assert.deepEqual(players.map((item: any) => item.id), ['qq', 'netease', 'kugou', 'kuwo', 'spotify', 'apple']);
+  assert.deepEqual(players.map((item: any) => item.id), ['qq', 'netease', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple']);
   assert.ok(players.every((item: any) => item.session && item.window));
   assert.equal(captured.opts.env.MUSIC_WINDOW_FALLBACK, '1');
   assert.equal(captured.opts.env.MUSIC_AUTO_DETECT, '1');
@@ -54,9 +54,10 @@ test('读取器用候选协议按优先级选择并上报诊断', async () => {
   const netease = { app: 'cloudmusic.exe', player: 'netease', status: 'playing', title: '晴天', artist: '周杰伦',
     album: '叶惠美', timeline: true, durationSeconds: 269 };
 
-  await send({ sessions: [qq], windowCandidates: [] });
+  await send({ sessions: [qq], windowCandidates: [], videos: [{ app: 'chrome.exe', title: '视频 A', status: 'playing' }] });
   await wait();
   assert.equal(snapshots.at(-1)?.track?.player, 'qq');
+  assert.deepEqual(reader.diagnostics().videos, [{ app: 'chrome.exe', title: '视频 A', status: 'playing' }]);
   assert.equal(reader.diagnostics().selection?.player, 'qq');
   assert.equal(reader.diagnostics().sessions.length, 1);
 
@@ -141,7 +142,7 @@ test('读取器：保存的播放器在关闭通用识别时仍会注入自动�
   assert.equal(captured.opts.env.MUSIC_SAVED_APPS, 'VutronMusic.exe');
   // PowerShell 只认官方播放器，auto 标识不能塞进优先级清单。
   assert.deepEqual(JSON.parse(captured.opts.env.MUSIC_PLAYER_ORDER).map((item: any) => item.id),
-    ['netease', 'qq', 'kugou', 'kuwo', 'spotify', 'apple']);
+    ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple']);
   await reader.stop();
 });
 
@@ -151,7 +152,7 @@ test('preflight 归一化播放器优先级并补齐官方项', () => {
     cfg: { ...defaults(), playerPriority: ['spotify', 'unknown', 'spotify'] },
     persist: (patch: any) => patches.push(patch),
   } as any);
-  assert.deepEqual(patches, [{ playerPriority: ['spotify', 'netease', 'qq', 'kugou', 'kuwo', 'apple'] }]);
+  assert.deepEqual(patches, [{ playerPriority: ['spotify', 'netease', 'qq', 'kugou', 'kuwo', 'qishui', 'apple'] }]);
   const explicit: any[] = [];
   definition.preflight!({ cfg: defaults(), persist: (patch: any) => explicit.push(patch) } as any);
   assert.deepEqual(explicit, []);
@@ -162,14 +163,14 @@ test('preflight 归一化播放器优先级并补齐官方项', () => {
     persist: (patch: any) => withCustom.push(patch),
   } as any);
   assert.deepEqual(withCustom, [{
-    playerPriority: ['netease', 'auto:vutronmusic', 'qq', 'kugou', 'kuwo', 'spotify', 'apple'],
+    playerPriority: ['netease', 'auto:vutronmusic', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple'],
   }]);
   const removed: any[] = [];
   definition.preflight!({
     cfg: { ...defaults(), playerPriority: ['netease', 'auto:vutronmusic'], customPlayers: [] },
     persist: (patch: any) => removed.push(patch),
   } as any);
-  assert.deepEqual(removed, [{ playerPriority: ['netease', 'qq', 'kugou', 'kuwo', 'spotify', 'apple'] }]);
+  assert.deepEqual(removed, [{ playerPriority: ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple'] }]);
   // 旧配置没有 autoDetect 时按新默认（关闭）补齐；已有显式值不改。
   const legacy: any[] = [];
   definition.preflight!({ cfg: { ...defaults(), autoDetect: undefined }, persist: (patch: any) => legacy.push(patch) } as any);

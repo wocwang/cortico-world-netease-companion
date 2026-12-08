@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -103,16 +104,20 @@ test('webUi 提供实时状态面板与快照', async () => {
   const hearing = settings.groups.find((group: any) => group.kind === 'hearing');
   assert.equal(hearing.title, '音频陪听');
   assert.deepEqual(hearing.fields.map((field: any) => field.key),
-    ['audioHearing', 'audioClipSeconds', 'audioSegments', 'hearingModel', 'hearingBaseUrl', 'hearingModelName',
-      'audioStatus', 'hearingApiKey']);
+    ['audioHearing', 'audioClipSeconds', 'audioSegments', 'listenSession', 'hearingModel', 'hearingBaseUrl', 'hearingModelName',
+      'hearingDetail', 'audioStatus', 'hearingApiKey']);
   assert.match(hearing.fields.at(-2).value, /音频陪听未开启/);
   assert.equal(hearing.fields.at(-1).secret, true);
   assert.equal(hearing.fields.at(-1).value, '');
-  assert.deepEqual(reader.players.map((player: any) => player.id), ['netease', 'qq', 'kugou', 'kuwo', 'spotify', 'apple']);
-  assert.equal(reader.fields[0].value.join(','), 'netease,qq,kugou,kuwo,spotify,apple');
+  const detail = hearing.fields.find((field: any) => field.key === 'hearingDetail');
+  assert.equal(detail.value, 'standard');
+  assert.deepEqual(detail.options.map((option: any) => option.value),
+    ['brief', 'standard', 'professional', 'raw']);
+  assert.deepEqual(reader.players.map((player: any) => player.id), ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple']);
+  assert.equal(reader.fields[0].value.join(','), 'netease,qq,kugou,kuwo,qishui,spotify,apple');
   const diagnostics = await web.invoke!('reader-diagnostics', 'snapshot', []) as any;
   assert.equal(diagnostics.status, 'ok');
-  assert.deepEqual(diagnostics.priority.map((item: any) => item.id), ['netease', 'qq', 'kugou', 'kuwo', 'spotify', 'apple']);
+  assert.deepEqual(diagnostics.priority.map((item: any) => item.id), ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple']);
   assert.equal(diagnostics.current, null);
   assert.equal(diagnostics.reader.running, false);
   assert.deepEqual(diagnostics.reader.sessions, []);
@@ -145,10 +150,13 @@ test('设置面板直接持久化配置并校验范围', async () => {
   assert.equal(cfg.allowPlaybackControl, true);
   assert.equal(cfg.stateComments, false);
   assert.equal(cfg.eventCharBudget, 4000);
-  assert.deepEqual(cfg.playerPriority, ['spotify', 'netease', 'qq', 'kugou', 'kuwo', 'apple']);
+  assert.deepEqual(cfg.playerPriority, ['spotify', 'netease', 'qq', 'kugou', 'kuwo', 'qishui', 'apple']);
   assert.equal((cfg as any).unknown, undefined);
   await assert.rejects(web.invoke!('settings', 'save', [{ cooldownSeconds: 5 }]), /不能小于/);
   await assert.rejects(web.invoke!('settings', 'save', [{ eventCharBudget: 40000 }]), /不能大于/);
+  await assert.rejects(web.invoke!('settings', 'save', [{ hearingDetail: 'verbose' }]), /不是有效选项/);
+  await web.invoke!('settings', 'save', [{ hearingDetail: 'professional' }]);
+  assert.equal(cfg.hearingDetail, 'professional');
   await assert.rejects(web.invoke!('settings', 'save', [{ playerPriority: 'netease' }]), /不是有效列表/);
   await assert.rejects(web.invoke!('settings', 'save', [null]), /设置参数无效/);
 });
@@ -483,18 +491,22 @@ test('解析读取候选并过滤无效项', () => {
 });
 
 test('官方播放器清单、优先级归一化与匹配', () => {
-  assert.deepEqual(PLAYERS.map(player => player.id), ['netease', 'qq', 'kugou', 'kuwo', 'spotify', 'apple']);
-  assert.deepEqual(playerOrder(undefined), ['netease', 'qq', 'kugou', 'kuwo', 'spotify', 'apple']);
-  assert.deepEqual(playerOrder(['spotify', 'qq', 'spotify', 'unknown']), ['spotify', 'qq', 'netease', 'kugou', 'kuwo', 'apple']);
+  assert.deepEqual(PLAYERS.map(player => player.id), ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple']);
+  assert.deepEqual(playerOrder(undefined), ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple']);
+  assert.deepEqual(playerOrder(['spotify', 'qq', 'spotify', 'unknown']), ['spotify', 'qq', 'netease', 'kugou', 'kuwo', 'qishui', 'apple']);
   // 已保存的播放器进入优先级：保留用户排的位置，旧配置缺项补末尾，删除后不留残项。
   const custom = 'auto:vutronmusic';
   assert.deepEqual(playerOrder(['netease', custom, 'qq'], [custom]),
-    ['netease', custom, 'qq', 'kugou', 'kuwo', 'spotify', 'apple']);
+    ['netease', custom, 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple']);
   assert.deepEqual(playerOrder(['netease', 'qq'], [custom]),
-    ['netease', 'qq', 'kugou', 'kuwo', 'spotify', 'apple', custom]);
+    ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple', custom]);
   assert.deepEqual(playerOrder([custom, 'netease', 'qq'], []),
-    ['netease', 'qq', 'kugou', 'kuwo', 'spotify', 'apple']);
+    ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple']);
   assert.equal(matchPlayer('Spotify.exe')?.id, 'spotify');
+  assert.equal(matchPlayer('SodaMusic.exe')?.id, 'qishui');
+  assert.equal(matchPlayer('com.soda.music')?.id, 'qishui');
+  assert.equal(matchPlayer('汽水音乐')?.id, 'qishui');
+  assert.equal(matchPlayer('QishuiMusic.exe')?.id, 'qishui');
   assert.equal(matchPlayer('SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify')?.id, 'spotify');
   assert.equal(matchPlayer('AppleInc.AppleMusicWin_nzyj5cx40ttqa!App')?.id, 'apple');
   assert.equal(matchPlayer('AppleMusic.exe')?.id, 'apple');
@@ -553,7 +565,7 @@ test('连接检查保存/取消保存未知播放器并解除同名黑名单', (
   assert.deepEqual(cfg.customPlayers, []);
   // 取消保存只清支持列表与优先级，不写黑名单。
   assert.ok(!cfg.playerPriority.includes('auto:vutronmusic'));
-  assert.equal(cfg.playerPriority.length, 6);
+  assert.equal(cfg.playerPriority.length, 7);
   assert.equal(cfg.autoBlacklist, 'msteams, teams');
   // 回到普通未知播放器：没有已知项在播时，按通用识别照常参与。
   assert.equal(new TrackSelector().select(cfg.playerPriority, [{
@@ -572,13 +584,13 @@ test('设置里的播放器优先级包含已保存项，调整顺序后实际�
   const cfg = {
     ...defaults(),
     customPlayers: ['VutronMusic.exe'],
-    playerPriority: ['netease', 'qq', 'kugou', 'kuwo', 'spotify', 'apple', id],
+    playerPriority: ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple', id],
   };
   const world = new MusicWorld(cfg, patch => Object.assign(cfg, patch));
   const web = world.webUi();
   const settings = await web.invoke!('settings', 'read', []) as any;
   const reader = settings.groups.find((group: any) => group.kind === 'reader');
-  assert.deepEqual(reader.players.map((player: any) => player.id), ['netease', 'qq', 'kugou', 'kuwo', 'spotify', 'apple', id]);
+  assert.deepEqual(reader.players.map((player: any) => player.id), ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple', id]);
   assert.equal(reader.players.at(-1).custom, true);
   assert.equal(reader.players.at(-1).app, 'VutronMusic.exe');
   // 通用识别默认关闭；缺字段的旧配置由 preflight 补成关闭。
@@ -593,12 +605,12 @@ test('设置里的播放器优先级包含已保存项，调整顺序后实际�
   })?.player;
   assert.equal(pick(), 'netease');
   // 把保存项拖到最前，选择结果立即跟着变。
-  await web.invoke!('settings', 'save', [{ playerPriority: [id, 'netease', 'qq', 'kugou', 'kuwo', 'spotify', 'apple'] }]);
+  await web.invoke!('settings', 'save', [{ playerPriority: [id, 'netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple'] }]);
   assert.equal(cfg.playerPriority[0], id);
   assert.equal(pick(), id);
   // 官方项仍然一个不少，只调整相对顺序。
   await web.invoke!('settings', 'save', [{ playerPriority: ['qq'] }]);
-  assert.deepEqual(cfg.playerPriority, ['qq', 'netease', 'kugou', 'kuwo', 'spotify', 'apple', id]);
+  assert.deepEqual(cfg.playerPriority, ['qq', 'netease', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple', id]);
 });
 
 test('连接检查：保存项持久化、去重，最多 20 个', () => {
@@ -737,4 +749,235 @@ test('音频陪听按开关、模型能力与已听范围决定是否附带切�
   // 切片长度限制在 5–30 秒。
   assert.equal(audioLimits({ ...defaults(), audioClipSeconds: 99 }).seconds, 30);
   assert.equal(audioLimits({ ...defaults(), audioClipSeconds: 1 }).seconds, 5);
+});
+
+test('按需听音：主模型能听就直接附音频，关闭时给出说明', async () => {
+  const calls: number[] = [];
+  const clip = { bytes: new Uint8Array([82, 73, 70, 70]), mime: 'audio/wav' as const, name: 'clip.wav', seconds: 7,
+    fallbackText: '最近 7 秒系统声音' };
+  const hearing = { capture: async (seconds: number) => { calls.push(seconds); return clip; }, warm: () => {}, stop: async () => {} };
+  const world = new MusicWorld({ ...defaults(), audioHearing: true, audioClipSeconds: 7 },
+    () => {}, undefined, undefined, '', hearing);
+  (world as any).host = { modelFacts: { accepts: (mime: string) => mime === 'audio/wav' } };
+  (world as any).state.current = { title: '晴天', artist: '周杰伦', album: '叶惠美', player: 'netease',
+    app: 'cloudmusic.exe', status: 'playing', method: 'smtc' };
+  const tool = world.tools().find(item => item.name === 'music_listen');
+  assert.ok(tool);
+  const out = await tool!.handler({ mode: 'recent' }, {} as any);
+  assert.equal(typeof out, 'object');
+  if (typeof out !== 'string') {
+    assert.equal(out.blobs?.length, 1);
+    const blob = out.blobs?.[0];
+    assert.ok(blob && 'mime' in blob);
+    if (blob && 'mime' in blob) assert.equal(blob.mime, 'audio/wav');
+    assert.match(out.text, /7 秒/);
+  }
+  assert.deepEqual(calls, [7]);
+  const off = new MusicWorld(defaults(), () => {}, undefined, undefined, '', hearing);
+  const offTool = off.tools().find(item => item.name === 'music_listen')!;
+  const disabled = JSON.parse(await offTool.handler({}, {} as any) as string);
+  assert.equal(disabled.status, 'disabled');
+});
+
+test('按需听音：主模型不能听时交给外部模型', async () => {
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.setHeader('content-type', 'text/event-stream');
+      const text = JSON.stringify({ summary: '按需听到钢琴', instruments: ['钢琴'], voices: [], speech: '', tonic: 'C 大调', tempo: '慢' });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`);
+      res.end('data: [DONE]\n\n');
+    });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as { port: number }).port;
+  const calls: number[] = [];
+  const clip = { bytes: new Uint8Array([1, 2, 3]), mime: 'audio/wav' as const, name: 'clip.wav', seconds: 7,
+    fallbackText: '最近 7 秒系统声音' };
+  const hearing = { capture: async (seconds: number) => { calls.push(seconds); return clip; }, warm: () => {}, stop: async () => {} };
+  try {
+    const world = new MusicWorld({
+      ...defaults(), hearingModel: true, hearingBaseUrl: `http://127.0.0.1:${port}/v1`,
+      hearingModelName: 'm', hearingDetail: 'brief',
+    }, () => {}, undefined, undefined, '', hearing, { getKey: () => 'k', storeKey: () => {} });
+    (world as any).host = { modelFacts: { accepts: () => false } };
+    (world as any).state.current = { title: '晴天', artist: '周杰伦', album: '叶惠美', player: 'netease',
+      app: 'cloudmusic.exe', status: 'playing', method: 'smtc' };
+    const tool = world.tools().find(item => item.name === 'music_listen')!;
+    const out = JSON.parse(await tool.handler({ mode: 'recent', seconds: 5 }, {} as any) as string);
+    assert.equal(out.status, 'ok');
+    assert.equal(out.style, 'brief');
+    assert.equal(out.seconds, 7);
+    assert.equal(out.hearing.summary, '按需听到钢琴');
+    assert.deepEqual(calls, [5]);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test('未保存的播放器不能按需听音，也不附带自动音频', async () => {
+  const calls: number[] = [];
+  const clip = { bytes: new Uint8Array([1]), mime: 'audio/wav' as const, name: 'clip.wav', seconds: 7,
+    fallbackText: '最近 7 秒系统声音' };
+  const hearing = { capture: async (seconds: number) => { calls.push(seconds); return clip; }, warm: () => {}, stop: async () => {} };
+  const host = { modelFacts: { accepts: () => true }, pushEvent: async () => ({ cursor: 1 }) } as any;
+  const track = { title: '视频 A', artist: '', album: '', player: 'auto:chrome', app: 'chrome.exe',
+    status: 'playing', method: 'smtc' } as any;
+  const world = new MusicWorld({ ...defaults(), audioHearing: true }, () => {}, undefined, undefined, '', hearing);
+  (world as any).host = host;
+  (world as any).state.current = track;
+  const tool = world.tools().find(item => item.name === 'music_listen')!;
+  const out = JSON.parse(await tool.handler({ mode: 'recent' }, {} as any) as string);
+  assert.equal(out.status, 'unavailable');
+  assert.match(out.reason, /白名单/);
+  const auto = await (world as any).audioBlobs(false, host, track);
+  assert.equal(auto.blobs.length, 0);
+  assert.equal(auto.meta.skipped, 'unsaved-source');
+  assert.deepEqual(calls, []);
+  // 保存到白名单后，同一个应用可以听。
+  const saved = new MusicWorld({ ...defaults(), audioHearing: true, customPlayers: ['chrome.exe'] },
+    () => {}, undefined, undefined, '', hearing);
+  (saved as any).host = host;
+  (saved as any).state.current = track;
+  const savedTool = saved.tools().find(item => item.name === 'music_listen')!;
+  const ok = await savedTool.handler({ mode: 'recent' }, {} as any);
+  assert.equal(typeof ok, 'object');
+  assert.deepEqual(calls, [10]);
+});
+
+test('会话式听音按次数推送分段，换歌自动停止，未开启时明确拒绝', async () => {
+  const clip = { bytes: new Uint8Array([82, 73, 70, 70]), mime: 'audio/wav' as const, name: 'clip.wav', seconds: 5,
+    fallbackText: '最近 5 秒系统声音' };
+  const calls: number[] = [];
+  const hearing = { capture: async (seconds: number) => { calls.push(seconds); return clip; }, warm: () => {}, stop: async () => {} };
+  const events: any[] = [];
+  const host = {
+    modelFacts: { accepts: (mime: string) => mime === 'audio/wav' },
+    pushEvent: async (event: any) => { events.push(event); return { cursor: events.length }; },
+  } as any;
+  const track = { title: '晴天', artist: '周杰伦', album: '叶惠美', player: 'netease', app: 'cloudmusic.exe',
+    status: 'playing', method: 'smtc', timeline: true, positionSeconds: 60 } as any;
+  const world = new MusicWorld({ ...defaults(), audioHearing: true, listenSession: true }, () => {},
+    undefined, undefined, '', hearing);
+  (world as any).host = host;
+  (world as any).state.current = track;
+  const tool = world.tools().find(item => item.name === 'music_listen_session')!;
+  const started = JSON.parse(await tool.handler({ action: 'start', intervalSeconds: 5, chunkSeconds: 5, count: 2 }, {} as any) as string);
+  assert.equal(started.status, 'started');
+  assert.equal(started.scope, 'track');
+  assert.equal((world as any).listenRun.remaining, 2);
+  // 不到间隔不采集。
+  assert.equal(events.length, 0);
+  (world as any).listenRun.nextAt = 0;
+  await (world as any).runListenSession();
+  assert.equal(events.length, 1);
+  assert.equal(events[0].type, 'netease-music.listen_chunk');
+  assert.equal(events[0].blobs?.length, 1);
+  assert.match(events[0].text, /第 1 段/);
+  (world as any).listenRun.nextAt = 0;
+  await (world as any).runListenSession();
+  assert.equal(events.filter((event: any) => event.type === 'netease-music.listen_chunk').length, 2);
+  const ended = events.find((event: any) => event.type === 'netease-music.listen_session_ended');
+  assert.ok(ended);
+  assert.equal(ended.meta.listen.reason, 'count');
+  assert.equal((world as any).listenRun, undefined);
+  assert.deepEqual(calls, [5, 5]);
+  // 换歌即使还没到下一轮也会停止。
+  (world as any).state.current = track;
+  const again = JSON.parse(await tool.handler({ action: 'start', intervalSeconds: 5 }, {} as any) as string);
+  assert.equal(again.status, 'started');
+  (world as any).state.current = { ...track, title: '七里香' };
+  (world as any).listenRun.nextAt = 0;
+  await (world as any).runListenSession();
+  assert.equal((world as any).listenRun, undefined);
+  const trackEnded = events.filter((event: any) => event.type === 'netease-music.listen_session_ended').at(-1);
+  assert.equal(trackEnded.meta.listen.reason, 'track-changed');
+  // 开关关闭时明确说明，不启动。
+  const off = new MusicWorld({ ...defaults(), audioHearing: true, listenSession: false }, () => {},
+    undefined, undefined, '', hearing);
+  (off as any).host = host;
+  const offTool = off.tools().find(item => item.name === 'music_listen_session')!;
+  const disabled = JSON.parse(await offTool.handler({ action: 'start' }, {} as any) as string);
+  assert.equal(disabled.status, 'disabled');
+  assert.match(disabled.reason, /允许会话式听音/);
+});
+
+test('会话式听音跟随视频标题变化', async () => {
+  const videos = [{ app: 'chrome.exe', title: '上下集：第一集', status: 'playing' as const }];
+  const reader = {
+    start: () => {}, stop: async () => {},
+    diagnostics: () => ({
+      running: true, updatedAt: null, sessions: [], windows: [], videos,
+      selection: null, selector: {}, invalidPlayers: [], error: '',
+    }),
+  } as any;
+  const clip = { bytes: new Uint8Array([1]), mime: 'audio/wav' as const, name: 'clip.wav', seconds: 5,
+    fallbackText: '最近 5 秒系统声音' };
+  const hearing = { capture: async () => clip, warm: () => {}, stop: async () => {} };
+  const host = {
+    modelFacts: { accepts: (mime: string) => mime === 'audio/wav' },
+    pushEvent: async () => ({ cursor: 1 }),
+  } as any;
+  const world = new MusicWorld({ ...defaults(), audioHearing: true, listenSession: true, customPlayers: ['chrome.exe'] },
+    () => {}, reader, undefined, '', hearing);
+  (world as any).host = host;
+  const tool = world.tools().find(item => item.name === 'music_listen_session')!;
+  const started = JSON.parse(await tool.handler({ action: 'start', scope: 'video', intervalSeconds: 5 }, {} as any) as string);
+  assert.equal(started.status, 'started');
+  assert.equal(started.scope, 'video');
+  videos[0] = { app: 'chrome.exe', title: '上下集：第二集', status: 'playing' };
+  (world as any).listenRun.nextAt = 0;
+  await (world as any).runListenSession();
+  // 标题刚变先观察 5 秒；持续不一致才结束。
+  assert.ok((world as any).listenRun);
+  (world as any).listenRun.videoMismatchAt = Date.now() - 6000;
+  await (world as any).runListenSession();
+  assert.equal((world as any).listenRun, undefined);
+});
+
+test('设置页可拉取外部听歌模型并发送测试音，失败原因留在当前状态', async () => {
+  const server = createServer((req, res) => {
+    if (req.url === '/v1/models' && req.headers.authorization === 'Bearer good') {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ data: [{ id: 'qwen-omni-turbo' }, { id: 'other' }] }));
+      return;
+    }
+    if (req.url === '/v1/chat/completions' && req.headers.authorization === 'Bearer good') {
+      res.setHeader('content-type', 'text/event-stream');
+      const text = JSON.stringify({ summary: '一段测试音', instruments: [], voices: [], speech: '', tonic: '不明确', tempo: '不明确' });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`);
+      res.end('data: [DONE]\n\n');
+      return;
+    }
+    res.statusCode = 401;
+    res.end('bad key');
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as { port: number }).port;
+  const base = `http://127.0.0.1:${port}/v1`;
+  try {
+    const cfg = defaults();
+    const world = new MusicWorld(cfg, patch => Object.assign(cfg, patch), undefined, undefined, undefined, undefined,
+      { getKey: () => 'good', storeKey: () => {} });
+    const web = world.webUi();
+    const models = await web.invoke!('settings', 'hearing-models', [base, 'qwen-omni-turbo', '']) as any;
+    assert.equal(models.status, 'ok');
+    assert.equal(models.matched, true);
+    assert.deepEqual(models.models, ['qwen-omni-turbo', 'other']);
+    const probe = await web.invoke!('settings', 'hearing-probe', [base, 'qwen-omni-turbo', '']) as any;
+    assert.equal(probe.status, 'ok');
+    assert.equal(probe.mode, 'standard');
+    assert.equal(probe.answer.summary, '一段测试音');
+    const brief = await web.invoke!('settings', 'hearing-probe', [base, 'qwen-omni-turbo', '', 'brief']) as any;
+    assert.equal(brief.status, 'ok');
+    assert.equal(brief.mode, 'brief');
+    const failed = await web.invoke!('settings', 'hearing-probe', [base, 'qwen-omni-turbo', 'bad']) as any;
+    assert.equal(failed.status, 'error');
+    const settings = await web.invoke!('settings', 'read', []) as any;
+    const hearing = settings.groups.find((group: any) => group.kind === 'hearing');
+    const status = hearing.fields.find((field: any) => field.key === 'audioStatus').value;
+    assert.match(status, /上次外部听歌失败：HTTP 401/);
+  } finally {
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });

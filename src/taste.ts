@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { StoragePart } from 'cortico/core/types.ts';
 import { matchPlayer } from './config.ts';
-import type { CumulativeListening, ListeningHistory } from './listening.ts';
+import { isUnknownArtist, type CumulativeListening, type ListeningHistory } from './listening.ts';
 import { dirValue, readDirs, writeTextWithFallback, type DirRef } from './storage.ts';
 
 export interface TasteProfile {
@@ -68,6 +68,7 @@ export function buildTaste(history: ListeningHistory, windowDays: number, now = 
   if (useDays) {
     for (const day of days) {
       for (const artist of day.artists) {
+        if (isUnknownArtist(artist.name)) continue;
         artists.set(artist.name, (artists.get(artist.name) ?? 0) + artist.count);
         dayArtistCounts.set(normArtist(artist.name), (dayArtistCounts.get(normArtist(artist.name)) ?? 0) + artist.count);
       }
@@ -90,15 +91,21 @@ export function buildTaste(history: ListeningHistory, windowDays: number, now = 
         if (extra > 0) addTrack({ ...track, count: extra });
       }
       for (const artist of cumulative.artists) {
+        if (isUnknownArtist(artist.name)) continue;
         const extra = artist.count - (dayArtistCounts.get(normArtist(artist.name)) ?? 0);
         if (extra > 0) artists.set(artist.name, (artists.get(artist.name) ?? 0) + extra);
       }
     }
   } else if (fallback) {
-    for (const artist of fallback.artists) artists.set(artist.name, (artists.get(artist.name) ?? 0) + artist.count);
+    for (const artist of fallback.artists) {
+      if (isUnknownArtist(artist.name)) continue;
+      artists.set(artist.name, (artists.get(artist.name) ?? 0) + artist.count);
+    }
     for (const track of fallback.tracks) addTrack(track);
   }
   const topArtists = [...artists.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([name, count]) => ({ name, count }));
+  /** 歌手占比只按能识别出歌手的播放计算；未知歌手的播放仍计入总数，但不拉低常听比例。 */
+  const artistPlays = [...artists.values()].reduce((sum, count) => sum + count, 0);
   const topGenres = [...genres.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8)
     .map(([name, count]) => ({ name, count, share: genrePlays ? count / genrePlays : 0 }));
   const repeatTracks = [...tracks.values()].filter(track => track.count >= 2).sort((a, b) => b.count - a.count).slice(0, 8);
@@ -111,7 +118,7 @@ export function buildTaste(history: ListeningHistory, windowDays: number, now = 
     // 时段只来自逐日记录，比例也用逐日播放数作分母，避免被更新前的累计播放稀释。
     if (useDays && night / Math.max(1, dayPlays) >= 0.5) tags.push('夜间听歌');
     if (repeatTracks.length) tags.push('循环型');
-    const topArtistShare = topArtists.length ? topArtists[0].count / totalPlays : 0;
+    const topArtistShare = topArtists.length && artistPlays ? topArtists[0].count / artistPlays : 0;
     if (topArtists.length >= 3 && topArtistShare < 0.35) tags.push('多元歌手');
     else if (topArtists.length && topArtistShare >= 0.5) tags.push(`常听${topArtists[0].name}`);
     const topPlayer = playerList[0];

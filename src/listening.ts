@@ -9,6 +9,10 @@ import type { StoragePart } from 'cortico/core/types.ts';
 import type { Track } from './state.ts';
 import { dirValue, readDirs, readJsonVariants, writeTextWithFallback, type DirRef } from './storage.ts';
 
+/** 读不到歌手时的占位；不再写入歌手排名，旧数据读取时也会过滤。 */
+export const UNKNOWN_ARTIST = '未知歌手';
+export const isUnknownArtist = (name: string): boolean => !name || name === UNKNOWN_ARTIST;
+
 export interface ListeningLimits { tracks: number; artists: number; rankTracks?: number; rankArtists?: number }
 export interface ResolvedListeningLimits { tracks: number; artists: number; rankTracks: number; rankArtists: number }
 export interface ListeningTrack {
@@ -466,14 +470,16 @@ export class ListeningMemoryStore {
         ...(app !== 'unknown' ? { players: [{ app, count: times }] } : {}),
       });
     }
-    const artistName = track.artist || '未知歌手';
-    const foundArtist = day.artists.find(item => norm(item.name) === norm(artistName));
-    if (foundArtist) {
-      foundArtist.count += times;
-      foundArtist.lastAt = iso;
-      foundArtist.name = artistName;
-    } else {
-      day.artists.push({ name: artistName, count: times, lastAt: iso });
+    const artistName = track.artist.trim();
+    if (artistName) {
+      const foundArtist = day.artists.find(item => norm(item.name) === norm(artistName));
+      if (foundArtist) {
+        foundArtist.count += times;
+        foundArtist.lastAt = iso;
+        foundArtist.name = artistName;
+      } else {
+        day.artists.push({ name: artistName, count: times, lastAt: iso });
+      }
     }
     const foundPlayer = day.players.find(item => item.app === app);
     if (foundPlayer) foundPlayer.count += times;
@@ -493,7 +499,8 @@ export class ListeningMemoryStore {
     if (!sorted.length) return { status: 'empty', totalPlays: 0, days: [] };
     const latest = sorted[0].date;
     const cutoff = localDate(new Date(`${latest}T00:00:00`).getTime() - (limit - 1) * 86_400_000);
-    const list = sorted.filter(day => day.date >= cutoff).slice(0, limit);
+    const list = sorted.filter(day => day.date >= cutoff).slice(0, limit)
+      .map(day => ({ ...day, artists: day.artists.filter(artist => !isUnknownArtist(artist.name)) }));
     return { status: list.length ? 'ok' : 'empty', totalPlays: list.reduce((sum, day) => sum + day.plays, 0), days: list };
   }
   /** 月历数据：某个自然月内实际有记录的日期。 */
@@ -509,7 +516,8 @@ export class ListeningMemoryStore {
     const date = String(value ?? '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
     const data = await this.load();
-    return data.days.find(day => day.date === date) ?? null;
+    const found = data.days.find(day => day.date === date);
+    return found ? { ...found, artists: found.artists.filter(artist => !isUnknownArtist(artist.name)) } : null;
   }
   /** 按播放器拆分：旧记录没有客户端字段时不参与，有逐曲客户端归属时再汇总常听歌手。 */
   async playerStats(days = MAX_WINDOW_DAYS): Promise<PlayerStat[]> {
@@ -540,7 +548,8 @@ export class ListeningMemoryStore {
           if (!app || app === 'unknown') continue;
           const entry = stats.get(app);
           if (!entry) continue;
-          const artist = track.artist || '未知歌手';
+          if (isUnknownArtist(track.artist)) continue;
+          const artist = track.artist;
           entry.artists.set(artist, (entry.artists.get(artist) ?? 0) + player.count);
         }
       }
@@ -565,6 +574,7 @@ export class ListeningMemoryStore {
         .sort((a, b) => b.count - a.count || b.lastAt.localeCompare(a.lastAt))
         .map(t => ({ title: t.title, artist: t.artist, album: t.album, count: t.count })),
       artists: [...data.artists]
+        .filter(artist => !isUnknownArtist(artist.name))
         .sort((a, b) => b.count - a.count || b.lastAt.localeCompare(a.lastAt))
         .map(a => ({ name: a.name, count: a.count })),
     };
@@ -688,11 +698,12 @@ export class ListeningMemoryStore {
     const data = await this.load();
     const limits = this.limitsNow();
     const storedTracks = Math.min(data.tracks.length, limits.tracks);
-    const storedArtists = Math.min(data.artists.length, limits.artists);
+    const knownArtists = data.artists.filter(artist => !isUnknownArtist(artist.name));
+    const storedArtists = Math.min(knownArtists.length, limits.artists);
     const rankedTracks = [...data.tracks]
       .sort((a, b) => b.count - a.count || b.lastAt.localeCompare(a.lastAt))
       .slice(0, limits.rankTracks);
-    const rankedArtists = [...data.artists]
+    const rankedArtists = [...knownArtists]
       .sort((a, b) => b.count - a.count || b.lastAt.localeCompare(a.lastAt))
       .slice(0, limits.rankArtists);
     const topArtists = rankedArtists.slice(0, 8).map(a => ({ name: a.name, count: a.count, lastAt: a.lastAt }));
@@ -717,12 +728,13 @@ export class ListeningMemoryStore {
     const data = await this.load();
     const limits = this.limitsNow();
     const storedTracks = Math.min(data.tracks.length, limits.tracks);
-    const storedArtists = Math.min(data.artists.length, limits.artists);
+    const knownArtists = data.artists.filter(artist => !isUnknownArtist(artist.name));
+    const storedArtists = Math.min(knownArtists.length, limits.artists);
     const tracks = [...data.tracks]
       .sort((a, b) => b.count - a.count || b.lastAt.localeCompare(a.lastAt))
       .slice(0, limits.rankTracks)
       .map((t, i) => ({ rank: i + 1, title: t.title, artist: t.artist, count: t.count, lastAt: t.lastAt }));
-    const artists = [...data.artists]
+    const artists = [...knownArtists]
       .sort((a, b) => b.count - a.count || b.lastAt.localeCompare(a.lastAt))
       .slice(0, limits.rankArtists)
       .map((a, i) => ({ rank: i + 1, name: a.name, count: a.count, lastAt: a.lastAt }));
@@ -755,7 +767,8 @@ export class ListeningMemoryStore {
     const label = (data: Data | null) => {
       if (!data) return '0 首';
       const limits = this.limitsNow();
-      return `${Math.min(data.tracks.length, limits.tracks)} 首 / ${Math.min(data.artists.length, limits.artists)} 位歌手 · ${data.days.length} 天`;
+      const artists = data.artists.filter(artist => !isUnknownArtist(artist.name)).length;
+      return `${Math.min(data.tracks.length, limits.tracks)} 首 / ${Math.min(artists, limits.artists)} 位歌手 · ${data.days.length} 天`;
     };
     if (this.data) return label(this.data);
     try {

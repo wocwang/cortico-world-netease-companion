@@ -138,9 +138,15 @@ export default {
                 ? `收录 ${get('listeningTrackLimit') ?? '—'} 首 / ${get('listeningArtistLimit') ?? '—'} 位 · 显示 ${get('listeningRankTrackRange') ?? '—'} / ${get('listeningRankArtistRange') ?? '—'}`
                 : `Store ${get('listeningTrackLimit') ?? '—'} / ${get('listeningArtistLimit') ?? '—'} · show ${get('listeningRankTrackRange') ?? '—'} / ${get('listeningRankArtistRange') ?? '—'}`;
             case 'hearing':
-              return zh
-                ? `音频 ${onOff(get('audioHearing'))} · ${get('audioClipSeconds') ?? '—'} 秒 · 分段音频 ${onOff(get('audioSegments'))} · 外部模型 ${onOff(get('hearingModel'))}`
-                : `Audio ${onOff(get('audioHearing'))} · ${get('audioClipSeconds') ?? '—'}s · segments ${onOff(get('audioSegments'))} · external ${onOff(get('hearingModel'))}`;
+              {
+                const levelField = group.fields.find(item => item.key === 'hearingDetail');
+                const level = levelField && Array.isArray(levelField.options)
+                  ? levelField.options.find(item => item.value === get('hearingDetail')) : null;
+                const levelText = level ? (zh ? level.label : (level.labelEn ?? level.label)) : (get('hearingDetail') || '—');
+                return zh
+                  ? `音频 ${onOff(get('audioHearing'))} · ${get('audioClipSeconds') ?? '—'} 秒 · 分段音频 ${onOff(get('audioSegments'))} · 会话听音 ${onOff(get('listenSession'))} · 外部模型 ${onOff(get('hearingModel'))} · 档位 ${levelText}`
+                  : `Audio ${onOff(get('audioHearing'))} · ${get('audioClipSeconds') ?? '—'}s · segments ${onOff(get('audioSegments'))} · sessions ${onOff(get('listenSession'))} · external ${onOff(get('hearingModel'))} · ${levelText}`;
+              }
             case 'reader': {
               const stored = get('playerPriority');
               const order = Array.isArray(stored) && stored.length
@@ -387,9 +393,107 @@ export default {
               onChange: changed,
             });
             if (field.secret) input.placeholder = zh ? '已配置则留空；填写后保存到本机 .env' : 'Leave empty to keep the saved key';
-            return { node: input, read: () => input.value };
+            return { node: input, read: () => input.value, set: value => { input.value = value == null ? '' : String(value); } };
           }
           return { node: ui.h('span', 'tdesc', String(field.value ?? '')), read: null };
+        };
+
+        /** 「音频陪听」分组的连通性测试：拉取模型列表，或发一段测试音验证真的能听。 */
+        const hearingProbeRow = group => {
+          const row = ui.h('div', 'trow');
+          const label = ui.h('span', 'tlabel', zh ? '连通性测试' : 'Connection test');
+          const fieldWrap = ui.h('div', 'tfield');
+          const bar = ui.rowbar();
+          const resultLine = ui.h('div', 'tdesc', zh
+            ? '测试使用当前页面上的地址、模型名、档位与密钥；改了还没保存也可以先测。'
+            : 'Uses the address, model, style and key currently on this page; saving first is optional.');
+          const modelsBtn = ui.button(zh ? '拉取模型' : 'Fetch models', { size: 'sm', onClick: () => void runModels() });
+          const testBtn = ui.button(zh ? '测试听音' : 'Test audio', { size: 'sm', onClick: () => void runTest() });
+          bar.append(modelsBtn, testBtn, ui.h('span', 'grow'));
+          fieldWrap.append(bar, resultLine);
+          const desc = ui.h('span', 'tdesc', zh
+            ? '「测试听音」会发送一段 1.5 秒合成音，验证模型确实接受音频并返回约定 JSON，只产生一次很小的请求。'
+            : 'Test audio sends a 1.5 s tone to verify the model accepts audio and returns the expected JSON; one small request.');
+          row.append(label, fieldWrap, desc);
+
+          const args = () => [
+            String(currentValue('hearingBaseUrl') ?? ''),
+            String(currentValue('hearingModelName') ?? ''),
+            String(currentValue('hearingApiKey') ?? ''),
+            String(currentValue('hearingDetail') ?? ''),
+          ];
+          const busy = value => {
+            modelsBtn.disabled = value;
+            testBtn.disabled = value;
+          };
+          const fail = message => {
+            resultLine.classList.add('bad');
+            resultLine.textContent = message;
+          };
+          const done = text => {
+            resultLine.classList.remove('bad');
+            resultLine.textContent = text;
+          };
+
+          const runModels = async () => {
+            busy(true);
+            done(zh ? '正在获取模型列表…' : 'Fetching models…');
+            try {
+              const res = await ctx.invoke('hearing-models', args());
+              if (!res || res.status !== 'ok') {
+                fail((zh ? '获取失败：' : 'Fetch failed: ') + (res?.error || 'unknown'));
+                return;
+              }
+              const names = Array.isArray(res.models) ? res.models : [];
+              done(zh
+                ? `共 ${res.count ?? names.length} 个模型${res.matched ? `，包含「${res.wanted}」` : `，未找到「${res.wanted || '未填写'}」`}。点名称填入模型名：`
+                : `${res.count ?? names.length} models${res.matched ? `, includes "${res.wanted}"` : `, "${res.wanted || 'empty'}" not listed`}. Click one to fill:`);
+              const list = ui.h('div');
+              list.style.display = 'flex';
+              list.style.flexWrap = 'wrap';
+              list.style.gap = '4px';
+              list.style.maxHeight = '16vh';
+              list.style.overflow = 'auto';
+              for (const name of names.slice(0, 120)) {
+                list.appendChild(ui.button(name, { size: 'sm', onClick: () => {
+                  readerOf('hearingModelName')?.set?.(name);
+                  queueSave(group);
+                  done(zh ? `已填入「${name}」` : `Filled "${name}"`);
+                } }));
+              }
+              resultLine.appendChild(list);
+            } catch (e) {
+              fail((zh ? '获取失败：' : 'Fetch failed: ') + (e instanceof Error ? e.message : String(e)));
+            } finally {
+              busy(false);
+            }
+          };
+
+          const runTest = async () => {
+            busy(true);
+            done(zh ? '正在发送测试音…' : 'Sending test tone…');
+            try {
+              const res = await ctx.invoke('hearing-probe', args());
+              if (res && res.status === 'ok') {
+                const summary = res.answer && res.answer.summary ? res.answer.summary : (zh ? '（无摘要）' : '(no summary)');
+                const levelField = group.fields.find(item => item.key === 'hearingDetail');
+                const level = levelField && Array.isArray(levelField.options)
+                  ? levelField.options.find(item => item.value === res.mode) : null;
+                const levelText = level ? (zh ? level.label : (level.labelEn ?? level.label)) : (res.mode || '');
+                done(zh
+                  ? `连通正常 · ${levelText ? `${levelText}档 · ` : ''}${res.ms} ms · 模型回答：${summary}`
+                  : `OK · ${levelText ? `${levelText} · ` : ''}${res.ms} ms · ${summary}`);
+              } else {
+                fail((zh ? '测试失败：' : 'Test failed: ') + (res?.error || 'unknown'));
+              }
+            } catch (e) {
+              fail((zh ? '测试失败：' : 'Test failed: ') + (e instanceof Error ? e.message : String(e)));
+            } finally {
+              busy(false);
+            }
+          };
+
+          return row;
         };
 
         const load = async () => {
@@ -439,6 +543,9 @@ export default {
                 });
               }
             }
+            // 外部听歌模型支持模型列表与试听；macOS 的音频分组只有一条说明，不显示这行。
+            if (group.kind === 'hearing' && group.fields.some(field => field.key === 'hearingModel'))
+              sheet.body.appendChild(hearingProbeRow(group));
             sheet.note.textContent = summary(group);
             host.appendChild(sheet.el);
           }
@@ -1027,7 +1134,7 @@ export default {
         playerLegend.style.flex = '1';
         playerHost.append(playerPie, playerLegend);
         playerSheet.body.append(playerHost);
-        const breakdownSheet = ui.foldSheet('profile-player-breakdown', { title: zh ? '播放器拆分' : 'Per-player breakdown', desc: zh ? '按客户端汇总播放次数、活跃天数与常听歌手；旧记录没有客户端归属的播放不参与' : 'Plays, active days and top artists per client; old plays without client attribution are excluded', defaultOpen: true });
+        const breakdownSheet = ui.foldSheet('profile-player-breakdown', { title: zh ? '播放器拆分' : 'Per-player breakdown', desc: zh ? '按客户端汇总播放次数、活跃天数与常听歌手；旧记录没有客户端归属的播放不参与；未保存的客户端也会列入' : 'Plays, active days and top artists per client; plays without client attribution are excluded; unsaved clients are included', defaultOpen: true });
         breakdownSheet.body.append(playerTable.el);
         const tasteSheet = ui.foldSheet('profile-taste', { title: zh ? '口味画像' : 'Taste profile', desc: zh ? '只根据本机听歌记录和明确偏好，不做人格定论' : 'From local listening data and explicit preferences only', defaultOpen: true });
         tasteSheet.body.append(tasteHost);

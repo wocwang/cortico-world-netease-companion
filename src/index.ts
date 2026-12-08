@@ -27,6 +27,8 @@ const definition: WorldDefinition<MusicConfig> = {
   describe: {
     tools: describeTools(toolDecls, {
       music_now_playing: { zh: '读取当前曲目、来源与信息新鲜度。', en: 'Read current track metadata and freshness.' },
+      music_listen: { zh: '仅在用户明确要求时听一段系统声音：单次 5–30 秒，主模型能听就直接附音频，否则交给外部听歌模型。', en: 'Capture one 5–30 second clip of system audio on explicit request; attach it to the current model or send it to the external listening model.' },
+      music_listen_session: { zh: '用户要求持续听、边听边评论时，按间隔连续听；可跟随当前歌曲或已保存的视频，换歌/换视频自动停止；需要开启允许会话式听音。', en: 'Keep listening in rounds when the user asks; follow the current song or a saved browser video and stop when it changes; requires the listening-session setting.' },
       music_recent_tracks: { zh: '查看本次运行最近观察到的 20 首曲目。', en: 'Read the last 20 observed tracks in this run.' },
       music_listening_memory: { zh: '读取本机听歌记忆：常听歌手、最常播放与最近曲目，以及当前曲目/歌手以前是否听过。', en: 'Read local listening memory: top artists, most played and recent tracks, and whether the current track or artist was heard before.' },
       music_song_comments: { zh: '参考当前歌曲的热门与最新评论、匹配依据及版本不确定性；开启歌曲背景时附带百度百科词条。', en: 'Read hot and recent song comments with matching uncertainty, plus the song background when enabled.' },
@@ -53,6 +55,12 @@ const definition: WorldDefinition<MusicConfig> = {
     } }, { type: 'netease-music.relay_pick', description: {
       zh: '她之前用 music_pick 递出的那首快结束时（约剩 35 秒）触发一次，附带想听清单里还能接的几首（带 id），请用 music_pick 的 from 直接认领下一棒；同一首只提醒一次，链最多 6 首。',
       en: 'Fired once when a track she picked earlier is about to end (about 35 seconds left); carries the remaining wish-list ids so the next pick can be claimed with music_pick from. Each track is relayed only once, at most six in a chain.',
+    } }, { type: 'netease-music.listen_chunk', description: {
+      zh: '按需听音会话的每一轮：附最近一段系统声音（或外部分析）与剩余轮数；有值得说的才评论，没有就保持安静。',
+      en: 'One round of an on-demand listening session: carries the latest system-audio clip (or external analysis) and the remaining rounds; comment only when there is something worth saying, otherwise stay quiet.',
+    } }, { type: 'netease-music.listen_session_ended', description: {
+      zh: '按需听音会话结束：换歌、换视频、完成指定轮数或到达最长时长；如果用户还在等，请简短说明原因，不要假装还在听。',
+      en: 'An on-demand listening session ended because the track/video changed, the requested rounds finished, or the time limit was reached; if the user is waiting, say why briefly and do not pretend to still be listening.',
     } }],
   },
 };

@@ -72,6 +72,16 @@ test('QQ音乐窗口标题后缀或前缀会被移除并可匹配', () => {
   ]);
 });
 
+test('汽水音乐窗口标题后缀或前缀会被移除并可匹配', () => {
+  const found = matchSong(windowTrack('起风了 - 买辣椒也用券 - 汽水音乐'), [song()]);
+  assert.equal(found?.song.id, 1);
+  assert.equal(found?.match, 'title-artist-version-unverified');
+  assert.deepEqual(trackLabels(windowTrack('SodaMusic - 起风了 - 买辣椒也用券')), [
+    { title: '起风了', artist: '买辣椒也用券' },
+    { title: '买辣椒也用券', artist: '起风了' },
+  ]);
+});
+
 test('parseSongs 保留曲目时长', () => {
   const songs = parseSongs({ result: { songs: [{
     id: 1, name: '晴天', artists: [{ name: '周杰伦' }], album: { name: '叶惠美' }, duration: 269000,

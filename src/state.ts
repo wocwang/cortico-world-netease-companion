@@ -30,7 +30,11 @@ export interface SessionCandidate {
 }
 /** SMTC 不可用时的窗口标题候选。 */
 export interface WindowCandidate { app: string; player: string; title: string }
-export interface MediaCandidates { sessions: SessionCandidate[]; windows: WindowCandidate[]; error?: string }
+/** 浏览器等在系统媒体控件里上报的视频会话；只用来判断视频何时切换。 */
+export interface VideoCandidate { app: string; title: string; status: 'playing' | 'paused' | 'unknown' }
+export interface MediaCandidates {
+  sessions: SessionCandidate[]; windows: WindowCandidate[]; videos: VideoCandidate[]; error?: string;
+}
 const clean = (s: unknown) => typeof s === 'string' ? s.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 300) : '';
 export function parseSnapshot(input: unknown): Snapshot {
   if (!input || typeof input !== 'object') throw new Error('Invalid media snapshot');
@@ -86,7 +90,19 @@ export function parseCandidates(input: unknown): MediaCandidates {
     const app = clean(value.app);
     if (title && player && app) windows.push({ title, player, app });
   }
-  return { sessions, windows, ...(clean(raw.error) ? { error: clean(raw.error) } : {}) };
+  const videos: VideoCandidate[] = [];
+  for (const item of (Array.isArray(raw.videos) ? raw.videos : []).slice(0, 8)) {
+    if (!item || typeof item !== 'object') continue;
+    const value = item as Record<string, unknown>;
+    const title = clean(value.title);
+    const app = clean(value.app);
+    if (!title || !app) continue;
+    videos.push({
+      title, app,
+      status: value.status === 'playing' || value.status === 'paused' ? value.status : 'unknown',
+    });
+  }
+  return { sessions, windows, videos, ...(clean(raw.error) ? { error: clean(raw.error) } : {}) };
 }
 const key = (t: Track) => JSON.stringify([t.title, t.artist, t.album]);
 const seconds = (v: number, fallback: number, min: number, max: number) =>

@@ -45,6 +45,7 @@ $apps = @(
     @{ id = 'qq'; name = 'QQ Music'; installed = $false; running = $false; version = ''; path = '' },
     @{ id = 'kugou'; name = 'Kugou Music'; installed = $false; running = $false; version = ''; path = '' },
     @{ id = 'kuwo'; name = 'Kuwo Music'; installed = $false; running = $false; version = ''; path = '' },
+    @{ id = 'qishui'; name = 'Qishui Music'; installed = $false; running = $false; version = ''; path = '' },
     @{ id = 'spotify'; name = 'Spotify'; installed = $false; running = $false; version = ''; path = '' },
     @{ id = 'apple'; name = 'Apple Music'; installed = $false; running = $false; version = ''; path = '' }
 )
@@ -55,8 +56,9 @@ $displayNames = @(
     @{ index = 1; regex = 'QQ\u97f3\u4e50' },
     @{ index = 2; regex = '\u9177\u72d7\u97f3\u4e50' },
     @{ index = 3; regex = '\u9177\u6211\u97f3\u4e50' },
-    @{ index = 4; regex = '^Spotify' },
-    @{ index = 5; regex = '^Apple Music' }
+    @{ index = 4; regex = '\u6c7d\u6c34\u97f3\u4e50|SodaMusic' },
+    @{ index = 5; regex = '^Spotify' },
+    @{ index = 6; regex = '^Apple Music' }
 )
 $uninstallRoots = @(
     'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
@@ -82,8 +84,9 @@ $processPatterns = @(
     @{ index = 1; regex = 'QQMusic' },
     @{ index = 2; regex = 'KuGou' },
     @{ index = 3; regex = 'kwmusic|Kuwo' },
-    @{ index = 4; regex = '^Spotify' },
-    @{ index = 5; regex = 'AppleMusic' }
+    @{ index = 4; regex = 'SodaMusic|Qishui' },
+    @{ index = 5; regex = '^Spotify' },
+    @{ index = 6; regex = 'AppleMusic' }
 )
 foreach ($pattern in $processPatterns) {
     if (@($processNames | Where-Object { $_ -match $pattern.regex }).Count -gt 0) { $apps[$pattern.index].running = $true }
@@ -94,8 +97,9 @@ $installPaths = @(
     @{ index = 1; paths = @("$env:LOCALAPPDATA\Tencent\QQMusic") },
     @{ index = 2; paths = @("$env:ProgramFiles\KuGou", "${env:ProgramFiles(x86)}\KuGou") },
     @{ index = 3; paths = @("$env:ProgramFiles\Kuwo", "${env:ProgramFiles(x86)}\Kuwo") },
-    @{ index = 4; paths = @("$env:APPDATA\Spotify\Spotify.exe", "$env:LOCALAPPDATA\Microsoft\WindowsApps\Spotify.exe") },
-    @{ index = 5; paths = @("$env:LOCALAPPDATA\Microsoft\WindowsApps\AppleMusic.exe") }
+    @{ index = 4; paths = @("$env:LOCALAPPDATA\Programs\SodaMusic", "$env:LOCALAPPDATA\SodaMusic", "$env:ProgramFiles\SodaMusic", "${env:ProgramFiles(x86)}\SodaMusic") },
+    @{ index = 5; paths = @("$env:APPDATA\Spotify\Spotify.exe", "$env:LOCALAPPDATA\Microsoft\WindowsApps\Spotify.exe") },
+    @{ index = 6; paths = @("$env:LOCALAPPDATA\Microsoft\WindowsApps\AppleMusic.exe") }
 )
 foreach ($check in $installPaths) {
     if ($apps[$check.index].installed) { continue }
@@ -104,11 +108,20 @@ foreach ($check in $installPaths) {
     }
 }
 
+# Qishui Music may ship as a Store/MSIX package under SodaMusic or Qishui.
+if (-not $apps[4].installed) {
+    try {
+        if (@(Get-AppxPackage -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'SodaMusic|Qishui' }).Count -gt 0) {
+            $apps[4].installed = $true
+        }
+    } catch {}
+}
+
 # Apple Music ships as an MSIX package and may not appear in the uninstall registry.
-if (-not $apps[5].installed) {
+if (-not $apps[6].installed) {
     try {
         if (@(Get-AppxPackage -Name 'AppleInc.AppleMusicWin*' -ErrorAction SilentlyContinue).Count -gt 0) {
-            $apps[5].installed = $true
+            $apps[6].installed = $true
         }
     } catch {}
 }

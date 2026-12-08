@@ -62,8 +62,8 @@ export interface CommentProvider {
   lyrics?(track: Track, signal?: AbortSignal, maxLines?: number): Promise<LyricsReference>;
 }
 const clean = (v: unknown, max = 240) => typeof v === 'string' ? v.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max) : '';
-const APP_SUFFIX = /\s*[-–—]\s*(?:网易云音乐|NetEase Cloud Music|QQ音乐|QQ Music)\s*$/i;
-const APP_PREFIX = /^\s*(?:网易云音乐|NetEase Cloud Music|QQ音乐|QQ Music)\s*[-–—]\s*/i;
+const APP_SUFFIX = /\s*[-–—]\s*(?:网易云音乐|NetEase Cloud Music|QQ音乐|QQ Music|汽水音乐|SodaMusic|Qishui Music)\s*$/i;
+const APP_PREFIX = /^\s*(?:网易云音乐|NetEase Cloud Music|QQ音乐|QQ Music|汽水音乐|SodaMusic|Qishui Music)\s*[-–—]\s*/i;
 const BRACKETS = /[（(【\[][^）)】\]]*[）)】\]]/g;
 const ARTIST_SEPARATOR = /\s+(?:\/|&|,|;)\s+|\s*[、；，]\s*|\s*(?:\bfeat\.?\b|\bft\.?\b)\s*/i;
 

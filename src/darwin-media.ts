@@ -210,6 +210,7 @@ const DARWIN_PLAYERS: ReadonlyArray<{ id: string; bundle?: RegExp; name: RegExp 
   { id: 'apple', bundle: /com\.apple\.Music/i, name: /^音乐$|^Music$/i },
   { id: 'kugou', bundle: /kugou/i, name: /酷狗|kugou/i },
   { id: 'kuwo', bundle: /kuwo/i, name: /酷我|kuwo/i },
+  { id: 'qishui', bundle: /sodamusic|qishui|soda\.music/i, name: /汽水|soda\s*music|qishui/i },
 ];
 
 export function darwinPlayerId(app: string, bundle = ''): string {
@@ -305,6 +306,7 @@ export class DarwinReader implements Reader {
       updatedAt: this.updatedAt || null,
       sessions,
       windows: [],
+      videos: [],
       selection: this.latestTrack && this.latestTrack.player ? {
         track: this.latestTrack, reason: 'mediaremote',
         player: this.latestTrack.player, app: this.latestTrack.app, method: 'mediaremote',
@@ -337,6 +339,8 @@ const DARWIN_APPS: ReadonlyArray<{
     note: '通过系统「正在播放」读取，曲库匹配以网易云为准。', noteEn: 'Read through the system Now Playing session; catalogue matching still uses NetEase.' },
   { id: 'kuwo', paths: ['/Applications/KuwoMusic.app', '/Applications/酷我音乐.app'], processes: ['KuwoMusic', 'Kuwo'],
     note: '通过系统「正在播放」读取，曲库匹配以网易云为准。', noteEn: 'Read through the system Now Playing session; catalogue matching still uses NetEase.' },
+  { id: 'qishui', paths: ['/Applications/SodaMusic.app', '/Applications/汽水音乐.app'], processes: ['SodaMusic', '汽水音乐', 'Qishui'],
+    note: '通过系统「正在播放」读取；曲库匹配以网易云/QQ 为准。', noteEn: 'Read through the system Now Playing session; catalogue matching uses NetEase/QQ.' },
   { id: 'spotify', paths: ['/Applications/Spotify.app'], processes: ['Spotify'],
     note: '通过系统「正在播放」读取；歌词优先查 LRCLIB。', noteEn: 'Read through the system Now Playing session; lyrics prefer LRCLIB.' },
   { id: 'apple', paths: ['/System/Applications/Music.app', '/Applications/Music.app'], processes: ['Music'],
@@ -355,6 +359,7 @@ export async function darwinAppStatus(run: CommandRunner = execFileAsync): Promi
   const names: Record<string, [string, string]> = {
     netease: ['网易云音乐', 'NetEase Cloud Music'], qq: ['QQ 音乐', 'QQ Music'],
     kugou: ['酷狗音乐', 'Kugou Music'], kuwo: ['酷我音乐', 'Kuwo Music'],
+    qishui: ['汽水音乐', 'Qishui Music'],
     spotify: ['Spotify', 'Spotify'], apple: ['Apple Music', 'Apple Music'],
   };
   return DARWIN_APPS.map(app => {

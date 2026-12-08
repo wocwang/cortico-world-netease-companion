@@ -3,13 +3,14 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { customPlayerIds, isAutoPlayer, parseAutoBlacklist, parseCustomPlayers, playerEnv, playerOrder, type MusicConfig } from './config.ts';
 import { TrackSelector, type Selection, type SelectorState } from './selection.ts';
-import { parseCandidates, parseSnapshot, type MediaCandidates, type SessionCandidate, type Snapshot, type WindowCandidate } from './state.ts';
+import { parseCandidates, parseSnapshot, type MediaCandidates, type SessionCandidate, type Snapshot, type VideoCandidate, type WindowCandidate } from './state.ts';
 
 export interface ReaderDiagnostics {
   running: boolean;
   updatedAt: number | null;
   sessions: SessionCandidate[];
   windows: WindowCandidate[];
+  videos: VideoCandidate[];
   selection: Selection | null;
   selector: SelectorState;
   invalidPlayers: string[];
@@ -30,7 +31,7 @@ export class WindowsReader implements Reader {
   private selector = new TrackSelector();
   private running = false;
   private updatedAt = 0;
-  private latest: MediaCandidates = { sessions: [], windows: [] };
+  private latest: MediaCandidates = { sessions: [], windows: [], videos: [] };
   private latestSelection: Selection | null = null;
   private latestInvalid: string[] = [];
   private latestError = '';
@@ -90,7 +91,7 @@ export class WindowsReader implements Reader {
             });
             onSnapshot({ track: this.latestSelection?.track ?? null, error: candidates.error });
           } else {
-            this.latest = { sessions: [], windows: [] };
+            this.latest = { sessions: [], windows: [], videos: [] };
             this.latestSelection = null;
             this.latestInvalid = [];
             this.latestError = '';
@@ -107,7 +108,7 @@ export class WindowsReader implements Reader {
         lines.close();
         if (this.child !== child || generation !== this.generation) return;
         this.running = false;
-        this.latest = { sessions: [], windows: [] };
+        this.latest = { sessions: [], windows: [], videos: [] };
         this.latestSelection = null;
         this.latestInvalid = [];
         clearInterval(this.watchdog);
@@ -128,6 +129,7 @@ export class WindowsReader implements Reader {
       updatedAt: this.updatedAt || null,
       sessions: this.latest.sessions,
       windows: this.latest.windows,
+      videos: this.latest.videos,
       selection: this.latestSelection,
       selector: this.selector.state(),
       invalidPlayers: this.latestInvalid,
@@ -137,7 +139,7 @@ export class WindowsReader implements Reader {
   async stop(): Promise<void> {
     this.stopping = true;
     this.running = false;
-    this.latest = { sessions: [], windows: [] };
+    this.latest = { sessions: [], windows: [], videos: [] };
     this.latestSelection = null;
     this.latestInvalid = [];
     ++this.generation;

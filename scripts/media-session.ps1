@@ -1,5 +1,6 @@
 # Windows PowerShell 5.1; one UTF-8 JSON snapshot per two seconds.
-# Reports every official-player SMTC session and window-title candidate.
+# Reports every official-player SMTC session and window-title candidate, plus
+# video sessions (title/status only) so the World can detect browser video changes.
 # With MUSIC_AUTO_DETECT=1 it also reports sessions from players outside the
 # official list (Music playback type only); TypeScript decides the rest.
 # Priority and stickiness are decided in TypeScript (src/selection.ts).
@@ -16,7 +17,8 @@ $players = @($players | Where-Object { $_.id -and $_.session })
 if ($players.Count -eq 0) {
     $players = @(
         @{ id = 'netease'; session = 'cloudmusic|netease'; window = 'cloudmusic|netease' },
-        @{ id = 'qq'; session = 'qqmusic'; window = 'qqmusic' }
+        @{ id = 'qq'; session = 'qqmusic'; window = 'qqmusic' },
+        @{ id = 'qishui'; session = 'sodamusic|qishui|soda[\s._-]?music|\u6c7d\u6c34'; window = 'sodamusic|qishui' }
     )
 }
 $sessionMatchers = @()
@@ -64,6 +66,7 @@ try {
 while ($true) {
     $sessions = @()
     $windowCandidates = @()
+    $videos = @()
     $readError = $initError
     try {
         if ($null -ne $manager) {
@@ -100,6 +103,28 @@ while ($true) {
                         $sessions += $candidate
                     } catch { }
                 }
+            }
+            # Video sessions never become music candidates, but their titles let
+            # the World notice when a browser switches videos during a listening session.
+            $videoCount = 0
+            foreach ($session in $allSessions) {
+                if ($videoCount -ge 8) { break }
+                try {
+                    $info = $session.GetPlaybackInfo()
+                    $statusText = $info.PlaybackStatus.ToString()
+                    if ($statusText -eq 'Closed') { continue }
+                    if ([string]$info.PlaybackType -ne 'Video') { continue }
+                    $props = Await-WinRT ($session.TryGetMediaPropertiesAsync()) $propertiesType
+                    if (-not $props.Title) { continue }
+                    $status = 'unknown'
+                    switch ($statusText) {
+                        'Playing' { $status = 'playing' }
+                        'Paused' { $status = 'paused' }
+                        'Stopped' { $status = 'paused' }
+                    }
+                    $videos += @{ app = [string]$session.SourceAppUserModelId; title = $props.Title; status = $status }
+                    $videoCount++
+                } catch { }
             }
             # Auto detection: report sessions outside the official list as-is;
             # TypeScript turns them into auto:<slug>. Music only, skip video/image,
@@ -150,6 +175,7 @@ while ($true) {
         $manager = $null
         $initError = $readError
         $sessions = @()
+        $videos = @()
     }
     if ($env:MUSIC_WINDOW_FALLBACK -eq '1') {
         # A title alone cannot prove playback or distinguish title/artist reliably.
@@ -166,7 +192,7 @@ while ($true) {
             }
         }
     }
-    $result = @{ sessions = $sessions; windowCandidates = $windowCandidates; error = $readError }
+    $result = @{ sessions = $sessions; windowCandidates = $windowCandidates; videos = $videos; error = $readError }
     [Console]::WriteLine(($result | ConvertTo-Json -Compress -Depth 6))
     # A failed WinRT initialization is recoverable (service restart / login / wake).
     if ($null -eq $manager) {
