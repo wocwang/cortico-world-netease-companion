@@ -211,6 +211,7 @@ const DARWIN_PLAYERS: ReadonlyArray<{ id: string; bundle?: RegExp; name: RegExp 
   { id: 'kugou', bundle: /kugou/i, name: /酷狗|kugou/i },
   { id: 'kuwo', bundle: /kuwo/i, name: /酷我|kuwo/i },
   { id: 'qishui', bundle: /sodamusic|qishui|soda\.music/i, name: /汽水|soda\s*music|qishui/i },
+  { id: 'youtube', bundle: /youtube[.\s_-]?music|ytmdesktop|th-ch/i, name: /youtube\s*music|ytmdesktop/i },
 ];
 
 export function darwinPlayerId(app: string, bundle = ''): string {
@@ -345,6 +346,10 @@ const DARWIN_APPS: ReadonlyArray<{
     note: '通过系统「正在播放」读取；歌词优先查 LRCLIB。', noteEn: 'Read through the system Now Playing session; lyrics prefer LRCLIB.' },
   { id: 'apple', paths: ['/System/Applications/Music.app', '/Applications/Music.app'], processes: ['Music'],
     note: '通过系统「正在播放」读取；歌词优先查 LRCLIB。', noteEn: 'Read through the system Now Playing session; lyrics prefer LRCLIB.' },
+  { id: 'youtube', paths: ['/Applications/YouTube Music.app', '/Applications/YouTube Music Desktop App.app', '/Applications/youtube-music-desktop-app.app'],
+    processes: ['YouTube Music', 'youtube-music-desktop-app'],
+    note: '实验性：桌面客户端主动上报时通过系统「正在播放」读取；网页版不识别。',
+    noteEn: 'Experimental: read through system Now Playing when the desktop client reports it; the web player is not identified.' },
 ];
 
 export interface DarwinAppStatus {
@@ -361,6 +366,7 @@ export async function darwinAppStatus(run: CommandRunner = execFileAsync): Promi
     kugou: ['酷狗音乐', 'Kugou Music'], kuwo: ['酷我音乐', 'Kuwo Music'],
     qishui: ['汽水音乐', 'Qishui Music'],
     spotify: ['Spotify', 'Spotify'], apple: ['Apple Music', 'Apple Music'],
+    youtube: ['YouTube Music', 'YouTube Music'],
   };
   return DARWIN_APPS.map(app => {
     const path = app.paths.find(candidate => existsSync(candidate)) ?? '';

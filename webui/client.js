@@ -591,12 +591,18 @@ export default {
           macHint: zh ? '播放一首歌后再检测；macOS 通过系统「正在播放」读取，通常不需要额外开关。' : 'Play a track and recheck; macOS reads the system Now Playing session, usually with no extra toggle.',
           qqHint: zh ? '在 QQ 音乐「设置 → 常规设置 → 通知」勾选「显示系统媒体传输控件（SMTC）」，然后重启 QQ 音乐再检测。' : 'In QQ Music, open Settings → General → Notifications and enable "Show system media transport controls (SMTC)", then restart QQ Music and recheck.',
           neteaseHint: zh ? '网易云音乐较新版本默认开启 SMTC。若未检测到，请更新到最新版，并在设置中查找「系统媒体控制 / SMTC」相关选项，重启客户端后再检测。' : 'Recent NetEase Cloud Music versions enable SMTC by default. If no session appears, update the client, look for a system media / SMTC option in its settings, then restart and recheck.',
+          officialTitle: zh ? '官方适配播放器' : 'Official players',
+          officialDesc: zh ? '折叠时只显示已安装的播放器；展开可查看全部与开启方式。' : 'Collapsed shows installed players only; expand for the full list and setup hints.',
+          officialEmpty: zh ? '没有检测到已安装的官方播放器。展开可查看全部播放器与安装、开启方式。' : 'No installed official player detected. Expand for the full list and setup hints.',
+          officialNoneNote: zh ? '未检测到已安装，展开查看全部' : 'None installed; expand to view all',
+          officialNote: (installed, total) => zh ? `已安装 ${installed} / ${total}` : `${installed} of ${total} installed`,
         };
 
         const bar = ui.rowbar();
         const status = ui.msgline('');
         const summary = ui.h('div');
-        const appsHost = ui.h('div');
+        // 官方播放器统一收进折叠卡：折叠时只列已安装的，展开后给出全部与开启方式。
+        const official = ui.foldSheet('connection-official', { title: text.officialTitle, desc: text.officialDesc });
         const sessions = ui.table({
           head: zh ? ['应用', '状态', '曲目', '歌手', '支持', '操作'] : ['App', 'State', 'Track', 'Artist', 'Support', 'Action'],
           maxHeight: '28vh',
@@ -604,7 +610,7 @@ export default {
         const sessionSection = ui.section(text.sessions, text.sessionsDesc);
         sessionSection.append(sessions.el);
         bar.append(ui.h('span', 'grow'), ui.button(text.recheck, { size: 'sm', onClick: () => void load() }));
-        ctx.root.append(bar, summary, appsHost, sessionSection, status);
+        ctx.root.append(bar, summary, official.el, sessionSection, status);
 
         let state = { apps: [], sessions: [], error: '', currentPlayer: null, currentTrack: '', platform: '' };
 
@@ -623,6 +629,33 @@ export default {
           if (hasSession(app)) return text.connectedHint;
           return (zh ? app.note : app.noteEn) || (state.platform === 'darwin' ? text.macHint : text.neteaseHint);
         };
+        const renderApps = () => {
+          const installed = state.apps.filter(app => app.installed);
+          const list = official.el.open ? state.apps : installed;
+          official.note.textContent = !official.el.open && !installed.length
+            ? text.officialNoneNote
+            : text.officialNote(installed.length, state.apps.length);
+          official.body.replaceChildren();
+          for (const app of list) {
+            const linked = hasSession(app);
+            const sheet = ui.sheet({ title: appName(app), desc: app.version ? `${zh ? '版本' : 'Version'} ${app.version}` : undefined });
+            const pills = ui.rowbar();
+            pills.append(
+              ui.pill(app.installed ? text.installed : text.missing, app.installed ? 'on' : 'plain'),
+              ui.pill(app.running ? text.running : text.stopped, app.running ? 'on' : 'plain'),
+              ui.pill(linked ? text.connected : text.disconnected, linked ? 'on' : 'off'),
+            );
+            if (state.currentPlayer === app.id) pills.append(ui.pill(text.readingNow, 'on'));
+            sheet.body.appendChild(pills);
+            if (app.path) sheet.body.appendChild(ui.h('div', 'tdesc', String(app.path)));
+            const capability = zh ? app.note : app.noteEn;
+            if (capability) sheet.body.appendChild(ui.h('div', 'tdesc', capability));
+            sheet.body.appendChild(ui.h('div', 'tdesc', hint(app)));
+            official.body.appendChild(sheet.el);
+          }
+          if (!list.length) official.body.appendChild(ui.placeholder(text.officialEmpty));
+        };
+        official.el.addEventListener('toggle', renderApps);
 
         const draw = data => {
           state = {
@@ -638,24 +671,7 @@ export default {
             { k: text.running, v: state.apps.filter(app => app.running).length, unit: zh ? '个' : '' },
             { k: text.sessions, v: state.sessions.length, unit: zh ? '个' : '' },
           ]));
-          appsHost.replaceChildren();
-          for (const app of state.apps) {
-            const linked = hasSession(app);
-            const sheet = ui.sheet({ title: appName(app), desc: app.version ? `${zh ? '版本' : 'Version'} ${app.version}` : undefined });
-            const pills = ui.rowbar();
-            pills.append(
-              ui.pill(app.installed ? text.installed : text.missing, app.installed ? 'on' : 'plain'),
-              ui.pill(app.running ? text.running : text.stopped, app.running ? 'on' : 'plain'),
-              ui.pill(linked ? text.connected : text.disconnected, linked ? 'on' : 'off'),
-            );
-            if (state.currentPlayer === app.id) pills.append(ui.pill(text.readingNow, 'on'));
-            sheet.body.appendChild(pills);
-            if (app.path) sheet.body.appendChild(ui.h('div', 'tdesc', String(app.path)));
-            const capability = zh ? app.note : app.noteEn;
-            if (capability) sheet.body.appendChild(ui.h('div', 'tdesc', capability));
-            sheet.body.appendChild(ui.h('div', 'tdesc', hint(app)));
-            appsHost.appendChild(sheet.el);
-          }
+          renderApps();
           sessions.clear(state.sessions.length ? '' : text.empty);
           const actionCell = session => {
             if (session.saved) return ui.button(text.forget, { size: 'sm', onClick: () => void mutate('forget', session.app) });

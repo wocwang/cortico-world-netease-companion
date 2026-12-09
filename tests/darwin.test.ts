@@ -30,6 +30,8 @@ test('macOS 正在播放：解析字段、外推进度并映射播放器', () =>
   assert.equal(darwinPlayerId('Music', 'com.apple.Music'), 'apple');
   assert.equal(darwinPlayerId('汽水音乐', ''), 'qishui');
   assert.equal(darwinPlayerId('SodaMusic', 'com.sodamusic.app'), 'qishui');
+  assert.equal(darwinPlayerId('YouTube Music', 'com.github.th-ch.youtube-music'), 'youtube');
+  assert.equal(darwinPlayerId('YouTube Music Desktop App', ''), 'youtube');
   assert.match(darwinPlayerId('某播放器', ''), /^auto:/);
 });
 
@@ -79,5 +81,6 @@ test('macOS 连接检查列出应用安装与运行状态', async () => {
   assert.equal(qq.running, true);
   assert.equal(spotify.running, false);
   assert.equal(apps.find(app => app.id === 'qishui')?.running, false);
-  assert.equal(apps.length, 7);
+  assert.equal(apps.find(app => app.id === 'youtube')?.running, false);
+  assert.equal(apps.length, 8);
 });

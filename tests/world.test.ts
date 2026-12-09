@@ -113,11 +113,11 @@ test('webUi 提供实时状态面板与快照', async () => {
   assert.equal(detail.value, 'standard');
   assert.deepEqual(detail.options.map((option: any) => option.value),
     ['brief', 'standard', 'professional', 'raw']);
-  assert.deepEqual(reader.players.map((player: any) => player.id), ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple']);
-  assert.equal(reader.fields[0].value.join(','), 'netease,qq,kugou,kuwo,qishui,spotify,apple');
+  assert.deepEqual(reader.players.map((player: any) => player.id), ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple', 'youtube']);
+  assert.equal(reader.fields[0].value.join(','), 'netease,qq,kugou,kuwo,qishui,spotify,apple,youtube');
   const diagnostics = await web.invoke!('reader-diagnostics', 'snapshot', []) as any;
   assert.equal(diagnostics.status, 'ok');
-  assert.deepEqual(diagnostics.priority.map((item: any) => item.id), ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple']);
+  assert.deepEqual(diagnostics.priority.map((item: any) => item.id), ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple', 'youtube']);
   assert.equal(diagnostics.current, null);
   assert.equal(diagnostics.reader.running, false);
   assert.deepEqual(diagnostics.reader.sessions, []);
@@ -150,7 +150,7 @@ test('设置面板直接持久化配置并校验范围', async () => {
   assert.equal(cfg.allowPlaybackControl, true);
   assert.equal(cfg.stateComments, false);
   assert.equal(cfg.eventCharBudget, 4000);
-  assert.deepEqual(cfg.playerPriority, ['spotify', 'netease', 'qq', 'kugou', 'kuwo', 'qishui', 'apple']);
+  assert.deepEqual(cfg.playerPriority, ['spotify', 'netease', 'qq', 'kugou', 'kuwo', 'qishui', 'apple', 'youtube']);
   assert.equal((cfg as any).unknown, undefined);
   await assert.rejects(web.invoke!('settings', 'save', [{ cooldownSeconds: 5 }]), /不能小于/);
   await assert.rejects(web.invoke!('settings', 'save', [{ eventCharBudget: 40000 }]), /不能大于/);
@@ -491,17 +491,17 @@ test('解析读取候选并过滤无效项', () => {
 });
 
 test('官方播放器清单、优先级归一化与匹配', () => {
-  assert.deepEqual(PLAYERS.map(player => player.id), ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple']);
-  assert.deepEqual(playerOrder(undefined), ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple']);
-  assert.deepEqual(playerOrder(['spotify', 'qq', 'spotify', 'unknown']), ['spotify', 'qq', 'netease', 'kugou', 'kuwo', 'qishui', 'apple']);
+  assert.deepEqual(PLAYERS.map(player => player.id), ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple', 'youtube']);
+  assert.deepEqual(playerOrder(undefined), ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple', 'youtube']);
+  assert.deepEqual(playerOrder(['spotify', 'qq', 'spotify', 'unknown']), ['spotify', 'qq', 'netease', 'kugou', 'kuwo', 'qishui', 'apple', 'youtube']);
   // 已保存的播放器进入优先级：保留用户排的位置，旧配置缺项补末尾，删除后不留残项。
   const custom = 'auto:vutronmusic';
   assert.deepEqual(playerOrder(['netease', custom, 'qq'], [custom]),
-    ['netease', custom, 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple']);
+    ['netease', custom, 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple', 'youtube']);
   assert.deepEqual(playerOrder(['netease', 'qq'], [custom]),
-    ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple', custom]);
+    ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple', 'youtube', custom]);
   assert.deepEqual(playerOrder([custom, 'netease', 'qq'], []),
-    ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple']);
+    ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple', 'youtube']);
   assert.equal(matchPlayer('Spotify.exe')?.id, 'spotify');
   assert.equal(matchPlayer('SodaMusic.exe')?.id, 'qishui');
   assert.equal(matchPlayer('com.soda.music')?.id, 'qishui');
@@ -510,6 +510,12 @@ test('官方播放器清单、优先级归一化与匹配', () => {
   assert.equal(matchPlayer('SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify')?.id, 'spotify');
   assert.equal(matchPlayer('AppleInc.AppleMusicWin_nzyj5cx40ttqa!App')?.id, 'apple');
   assert.equal(matchPlayer('AppleMusic.exe')?.id, 'apple');
+  assert.equal(matchPlayer('com.github.th-ch.youtube-music')?.id, 'youtube');
+  assert.equal(matchPlayer('YouTube Music.exe')?.id, 'youtube');
+  assert.equal(matchPlayer('youtube-music-desktop-app.exe')?.id, 'youtube');
+  // 浏览器 AUMID 不能被 YouTube Music 规则误吞。
+  assert.equal(matchPlayer('Chrome'), null);
+  assert.equal(matchPlayer('MSEdge'), null);
   // 通用识别：清单外的应用折算成 auto:<短名>，展示名取 exe 名或 MSIX 包名。
   assert.equal(autoPlayerId('VutronMusic.exe'), 'auto:vutronmusic');
   assert.equal(autoPlayerId('foo.bar.exe'), 'auto:foo-bar');
@@ -520,6 +526,7 @@ test('官方播放器清单、优先级归一化与匹配', () => {
   // 国际曲库标记不再靠枚举播放器 id。
   assert.equal(isInternationalPlayer('spotify'), true);
   assert.equal(isInternationalPlayer('apple'), true);
+  assert.equal(isInternationalPlayer('youtube'), true);
   assert.equal(isInternationalPlayer('netease'), false);
   assert.equal(isInternationalPlayer('auto:foo'), false);
   assert.deepEqual(parseAutoBlacklist(' Foo.exe, auto:bar\nbaz；qux '), ['foo.exe', 'auto:bar', 'baz', 'qux']);
@@ -565,7 +572,7 @@ test('连接检查保存/取消保存未知播放器并解除同名黑名单', (
   assert.deepEqual(cfg.customPlayers, []);
   // 取消保存只清支持列表与优先级，不写黑名单。
   assert.ok(!cfg.playerPriority.includes('auto:vutronmusic'));
-  assert.equal(cfg.playerPriority.length, 7);
+  assert.equal(cfg.playerPriority.length, 8);
   assert.equal(cfg.autoBlacklist, 'msteams, teams');
   // 回到普通未知播放器：没有已知项在播时，按通用识别照常参与。
   assert.equal(new TrackSelector().select(cfg.playerPriority, [{
@@ -584,13 +591,13 @@ test('设置里的播放器优先级包含已保存项，调整顺序后实际�
   const cfg = {
     ...defaults(),
     customPlayers: ['VutronMusic.exe'],
-    playerPriority: ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple', id],
+    playerPriority: ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple', 'youtube', id],
   };
   const world = new MusicWorld(cfg, patch => Object.assign(cfg, patch));
   const web = world.webUi();
   const settings = await web.invoke!('settings', 'read', []) as any;
   const reader = settings.groups.find((group: any) => group.kind === 'reader');
-  assert.deepEqual(reader.players.map((player: any) => player.id), ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple', id]);
+  assert.deepEqual(reader.players.map((player: any) => player.id), ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple', 'youtube', id]);
   assert.equal(reader.players.at(-1).custom, true);
   assert.equal(reader.players.at(-1).app, 'VutronMusic.exe');
   // 通用识别默认关闭；缺字段的旧配置由 preflight 补成关闭。
@@ -605,12 +612,12 @@ test('设置里的播放器优先级包含已保存项，调整顺序后实际�
   })?.player;
   assert.equal(pick(), 'netease');
   // 把保存项拖到最前，选择结果立即跟着变。
-  await web.invoke!('settings', 'save', [{ playerPriority: [id, 'netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple'] }]);
+  await web.invoke!('settings', 'save', [{ playerPriority: [id, 'netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple', 'youtube'] }]);
   assert.equal(cfg.playerPriority[0], id);
   assert.equal(pick(), id);
   // 官方项仍然一个不少，只调整相对顺序。
   await web.invoke!('settings', 'save', [{ playerPriority: ['qq'] }]);
-  assert.deepEqual(cfg.playerPriority, ['qq', 'netease', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple', id]);
+  assert.deepEqual(cfg.playerPriority, ['qq', 'netease', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple', 'youtube', id]);
 });
 
 test('连接检查：保存项持久化、去重，最多 20 个', () => {

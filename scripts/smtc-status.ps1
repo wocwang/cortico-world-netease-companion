@@ -47,7 +47,8 @@ $apps = @(
     @{ id = 'kuwo'; name = 'Kuwo Music'; installed = $false; running = $false; version = ''; path = '' },
     @{ id = 'qishui'; name = 'Qishui Music'; installed = $false; running = $false; version = ''; path = '' },
     @{ id = 'spotify'; name = 'Spotify'; installed = $false; running = $false; version = ''; path = '' },
-    @{ id = 'apple'; name = 'Apple Music'; installed = $false; running = $false; version = ''; path = '' }
+    @{ id = 'apple'; name = 'Apple Music'; installed = $false; running = $false; version = ''; path = '' },
+    @{ id = 'youtube'; name = 'YouTube Music'; installed = $false; running = $false; version = ''; path = '' }
 )
 
 # DisplayName regexes use .NET \u escapes so this file stays ASCII.
@@ -58,7 +59,8 @@ $displayNames = @(
     @{ index = 3; regex = '\u9177\u6211\u97f3\u4e50' },
     @{ index = 4; regex = '\u6c7d\u6c34\u97f3\u4e50|SodaMusic' },
     @{ index = 5; regex = '^Spotify' },
-    @{ index = 6; regex = '^Apple Music' }
+    @{ index = 6; regex = '^Apple Music' },
+    @{ index = 7; regex = '^YouTube Music' }
 )
 $uninstallRoots = @(
     'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
@@ -86,7 +88,8 @@ $processPatterns = @(
     @{ index = 3; regex = 'kwmusic|Kuwo' },
     @{ index = 4; regex = 'SodaMusic|Qishui' },
     @{ index = 5; regex = '^Spotify' },
-    @{ index = 6; regex = 'AppleMusic' }
+    @{ index = 6; regex = 'AppleMusic' },
+    @{ index = 7; regex = 'YouTube Music|youtube-music-desktop' }
 )
 foreach ($pattern in $processPatterns) {
     if (@($processNames | Where-Object { $_ -match $pattern.regex }).Count -gt 0) { $apps[$pattern.index].running = $true }
@@ -99,7 +102,8 @@ $installPaths = @(
     @{ index = 3; paths = @("$env:ProgramFiles\Kuwo", "${env:ProgramFiles(x86)}\Kuwo") },
     @{ index = 4; paths = @("$env:LOCALAPPDATA\Programs\SodaMusic", "$env:LOCALAPPDATA\SodaMusic", "$env:ProgramFiles\SodaMusic", "${env:ProgramFiles(x86)}\SodaMusic") },
     @{ index = 5; paths = @("$env:APPDATA\Spotify\Spotify.exe", "$env:LOCALAPPDATA\Microsoft\WindowsApps\Spotify.exe") },
-    @{ index = 6; paths = @("$env:LOCALAPPDATA\Microsoft\WindowsApps\AppleMusic.exe") }
+    @{ index = 6; paths = @("$env:LOCALAPPDATA\Microsoft\WindowsApps\AppleMusic.exe") },
+    @{ index = 7; paths = @("$env:LOCALAPPDATA\Programs\YouTube Music", "$env:LOCALAPPDATA\Programs\youtube-music-desktop-app", "$env:LOCALAPPDATA\youtube-music-desktop-app", "$env:ProgramFiles\YouTube Music", "${env:ProgramFiles(x86)}\YouTube Music") }
 )
 foreach ($check in $installPaths) {
     if ($apps[$check.index].installed) { continue }

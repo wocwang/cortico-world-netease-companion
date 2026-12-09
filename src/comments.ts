@@ -62,8 +62,8 @@ export interface CommentProvider {
   lyrics?(track: Track, signal?: AbortSignal, maxLines?: number): Promise<LyricsReference>;
 }
 const clean = (v: unknown, max = 240) => typeof v === 'string' ? v.replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max) : '';
-const APP_SUFFIX = /\s*[-–—]\s*(?:网易云音乐|NetEase Cloud Music|QQ音乐|QQ Music|汽水音乐|SodaMusic|Qishui Music)\s*$/i;
-const APP_PREFIX = /^\s*(?:网易云音乐|NetEase Cloud Music|QQ音乐|QQ Music|汽水音乐|SodaMusic|Qishui Music)\s*[-–—]\s*/i;
+const APP_SUFFIX = /\s*[-–—]\s*(?:网易云音乐|NetEase Cloud Music|QQ音乐|QQ Music|汽水音乐|SodaMusic|Qishui Music|YouTube Music)\s*$/i;
+const APP_PREFIX = /^\s*(?:网易云音乐|NetEase Cloud Music|QQ音乐|QQ Music|汽水音乐|SodaMusic|Qishui Music|YouTube Music)\s*[-–—]\s*/i;
 const BRACKETS = /[（(【\[][^）)】\]]*[）)】\]]/g;
 const ARTIST_SEPARATOR = /\s+(?:\/|&|,|;)\s+|\s*[、；，]\s*|\s*(?:\bfeat\.?\b|\bft\.?\b)\s*/i;
 
@@ -875,7 +875,7 @@ export class NeteaseComments implements CommentProvider {
     if (cached && cached.until > Date.now()) return cached.result;
     let result: LyricsReference = { status: 'unavailable', reason: '歌词读取失败' };
     let triedLrclib = false;
-    // 国际曲库（Spotify / Apple Music）的英文、日文曲目在网易云经常只能匹配到翻唱；先试 LRCLIB。
+    // 国际曲库（Spotify / Apple Music / YouTube Music）的英文、日文曲目在网易云经常只能匹配到翻唱；先试 LRCLIB。
     if (isInternationalPlayer(track.player)) {
       triedLrclib = true;
       const first = await this.lrclibLyrics(track, signal, maxLines);

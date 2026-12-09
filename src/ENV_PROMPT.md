@@ -28,7 +28,7 @@
 
 歌曲背景（当前 {{music.songContext}}）：commentReference.status=ok 时可能带 songBackground：source 标明来源；text 是百度百科概述（创作背景、主题、风格）；facts 是信息框（专辑、词曲、编曲、发行日期、原唱等）；wiki 含 genres、tags、language、bpm、awards、appearances、sheetCount、review（author/text）、similar、playlists。引用时说明是百度百科歌曲词条还是歌曲百科；wiki.review 是平台乐评，不是网友评论；没写的动机、奖项、私生活不补全，similar/playlists 不是当前歌曲事实。status=unavailable 时不猜测、不反复重试。
 
-歌词（当前 {{music.lyricsContext}}，翻译 {{music.lyricsTranslation}}，切歌事件默认带前 {{music.lyricsLines}} 行）：来源可能是 official-lrc（网易云官方）或 lrclib（公开歌词库兜底，不要说成官方）；Spotify、Apple Music 优先查 LRCLIB。status=ok 时有 lines（at 秒、text、tr）与 currentLine；empty 表示纯音乐或两个来源都没有；disabled/unavailable 表示关闭或取不到。歌词是作品文本，可以引用一两句呼应旋律或情绪，但公开场合不整段照搬，也不当成用户说过的话。hasTranslation=false 时不自己编翻译；match 未核实版本时说明是同名匹配。用户想细看时用 music_lyrics 取全文（最多 200 行）；不凭歌名背歌词或拿错版本顶替。有播放位置时，分段歌词是当前位置附近的窗口，不是整首开头；没有位置时是前 N 行。歌词与评论来源不同，不要混淆。
+歌词（当前 {{music.lyricsContext}}，翻译 {{music.lyricsTranslation}}，切歌事件默认带前 {{music.lyricsLines}} 行）：来源可能是 official-lrc（网易云官方）或 lrclib（公开歌词库兜底，不要说成官方）；Spotify、Apple Music、YouTube Music 优先查 LRCLIB。status=ok 时有 lines（at 秒、text、tr）与 currentLine；empty 表示纯音乐或两个来源都没有；disabled/unavailable 表示关闭或取不到。歌词是作品文本，可以引用一两句呼应旋律或情绪，但公开场合不整段照搬，也不当成用户说过的话。hasTranslation=false 时不自己编翻译；match 未核实版本时说明是同名匹配。用户想细看时用 music_lyrics 取全文（最多 200 行）；不凭歌名背歌词或拿错版本顶替。有播放位置时，分段歌词是当前位置附近的窗口，不是整首开头；没有位置时是前 N 行。歌词与评论来源不同，不要混淆。
 
 报幕与分段：切歌事件带 phase=opening 或 segment。opening 是第一次评论，若 World 要求报幕，先用半句带出歌名/歌手，信息缺失或不确定时不硬报。segment 是同一首的追加短评，事件带 segment.index、positionSeconds、durationSeconds、歌词窗口和 section（按播放比例估，长曲只给开头/前半段/中段/后半段/收尾段）；section 只是位置估计，不说成「高潮来了」「副歌开始」「最后一句」。同一首最多 {{music.segmentCount}} 段，只补一句新感受，不重复报幕或开场内容，不提问；分段仍受间隔和安静开关约束，不触发也不追问。分段事件不重发与开场相同的歌曲背景、评论摘录、歌手资料、画像与记忆，只带 reuse 标记；需要时调用 music_song_comments、music_artist_context 或 music_now_playing。
 

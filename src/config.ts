@@ -114,6 +114,9 @@ export const PLAYERS: readonly PlayerDef[] = [
   { id: 'apple', label: 'Apple Music', labelEn: 'Apple Music', session: 'applemusic', window: 'applemusic', timeline: true, international: true,
     note: 'Microsoft Store 版播放时提供 SMTC 曲目、状态与播放进度；曲库与网易云匹配较差，匹配不到时只做普通陪听。',
     noteEn: 'The Microsoft Store build exposes track, state and progress over SMTC; its catalogue matches NetEase poorly, so unmatched tracks fall back to plain companionship.' },
+  { id: 'youtube', label: 'YouTube Music', labelEn: 'YouTube Music', session: 'youtube[\\s._-]?music', window: 'youtube[\\s._-]?music', timeline: true, international: true,
+    note: '支持 YouTube Music 桌面客户端（社区版 / YTMDesktop），通过其 SMTC 会话读取曲目、状态与播放进度；浏览器标签或网页版不单独识别，需要时可在「连接检查」保存浏览器会话。歌词优先查 LRCLIB，评论、百科通过网易云/QQ 搜索补充，未匹配时只做普通陪听。',
+    noteEn: 'Supports desktop YouTube Music clients (community builds / YTMDesktop) through their SMTC session; browser tabs and the web player are not identified separately, save the browser session from Connection check if needed. Lyrics prefer LRCLIB; comments and wiki use NetEase/QQ search and fall back to plain companionship when unmatched.' },
 ];
 const PLAYER_IDS = new Set(PLAYERS.map(player => player.id));
 /** 官方播放器 + 已保存播放器的有效顺序：去重、保留用户顺序，缺失项补到末尾。 */
@@ -357,7 +360,7 @@ const owner = 'world:netease-music' as const;
 export const configGroups: ConfigGroup[] = [
   {
     id: 'world:netease-music:commentary', owner, schema: {
-      type: 'object', title: '陪听与评论', description: '目前支持网易云音乐、QQ 音乐、酷狗音乐、酷我音乐、汽水音乐、Spotify 与 Apple Music；评论、歌曲百科、歌手资料和歌词通过网易云数据补充，其他平台独家内容可能无法匹配；搜歌会同时查询网易云与 QQ 音乐。',
+      type: 'object', title: '陪听与评论', description: '目前支持网易云音乐、QQ 音乐、酷狗音乐、酷我音乐、汽水音乐、Spotify、Apple Music 与 YouTube Music（桌面客户端）；评论、歌曲百科、歌手资料和歌词通过网易云数据补充，其他平台独家内容可能无法匹配；搜歌会同时查询网易云与 QQ 音乐。',
       properties: {
         'worlds.netease-music.commentary': { type: 'boolean', title: '允许切歌评论', 'x-hot': true },
         'worlds.netease-music.announceTracks': { type: 'boolean', title: '切歌报幕', description: '新歌稳定后先用半句自然报出歌名/歌手，再说感受；信息缺失或不确定时不硬报。', 'x-hot': true },
