@@ -2,6 +2,14 @@
  * 设置页按用途折叠配置分组；实时状态页在打开期间每 2 秒读取一次 World 快照。
  * 宿主的顶部徽章只在开页或手动刷新时取一次。
  */
+// 宿主已经给 panelslot 的直接子节点设了 max-width 与左右 auto；但 .sectionhead
+// 的 margin 简写会把左右外边距重置成 0，导致内容偏左。这里补回居中并保持其它条目一致。
+if (typeof document !== 'undefined' && !document.getElementById('netease-companion-center-style')) {
+  const style = document.createElement('style');
+  style.id = 'netease-companion-center-style';
+  style.textContent = '.panelslot > .sectionhead { margin-left: auto; margin-right: auto; }';
+  document.head.appendChild(style);
+}
 export default {
   panels: {
     'settings': {
@@ -26,9 +34,20 @@ export default {
           moveDown: zh ? '下移' : 'Down',
           dragHint: zh ? '拖动条目标调整顺序' : 'Drag an item to reorder',
           noTimeline: zh ? '无进度' : 'No timeline',
+          forget: zh ? '取消保存' : 'Remove',
+          notInstalled: zh ? '未安装' : 'Not installed',
+          checkingInstalled: zh ? '正在检测已安装的官方播放器…' : 'Checking installed official players…',
+          showUninstalled: count => zh ? `显示未安装的官方播放器（${count}）` : `Show ${count} uninstalled official players`,
+          hideUninstalled: zh ? '只显示已安装' : 'Show installed only',
           saveFailed: msg => zh ? `保存失败：${msg}` : `Save failed: ${msg}`,
           loadFailed: msg => zh ? `读取配置失败：${msg}` : `Could not read settings: ${msg}`,
         };
+
+        // null 表示还没拿到或检测失败：检测失败时显示全部官方播放器，避免误隐藏。
+        let installedPlayers = null;
+        let installedChecked = false;
+        let showAllOfficial = false;
+        let refreshPlayersUI = () => {};
 
         const bar = ui.rowbar();
         const status = ui.msgline('');
@@ -114,6 +133,14 @@ export default {
           const reader = group.readers.find(item => item.key === key);
           return reader ? reader.read() : undefined;
         };
+        const visiblePlayerIds = (group, order) => {
+          const players = Array.isArray(group.players) ? group.players : [];
+          return order.filter(id => {
+            const player = players.find(item => item.id === id);
+            if (!player || player.custom || installedPlayers === null || showAllOfficial) return true;
+            return installedPlayers.has(player.id);
+          });
+        };
         const onOff = value => value === true ? text.on : value === false ? text.off : '—';
         const summary = group => {
           const get = key => valueOf(group, key);
@@ -152,7 +179,7 @@ export default {
               const order = Array.isArray(stored) && stored.length
                 ? stored
                 : (group.players || []).map(player => player.id);
-              const names = order.map(id => {
+              const names = visiblePlayerIds(group, order).map(id => {
                 const player = (group.players || []).find(item => item.id === id);
                 return player ? (zh ? player.label : player.labelEn) : id;
               });
@@ -257,36 +284,56 @@ export default {
             let order = Array.isArray(field.value) ? field.value.slice() : players.map(player => player.id);
             // 配置可能还没跟上新保存的播放器：缺失项补到末尾，保证条目一定可见。
             for (const player of players) if (!order.includes(player.id)) order.push(player.id);
-            let dragIndex = -1;
+            let dragId = null;
             const node = ui.h('div');
-            const move = (index, delta) => {
-              const target = index + delta;
-              if (target < 0 || target >= order.length) return;
-              [order[index], order[target]] = [order[target], order[index]];
+            const visibleEntries = () => visiblePlayerIds(group, order).map(id => ({
+              id,
+              index: order.indexOf(id),
+              player: players.find(item => item.id === id),
+            }));
+            const move = (visibleIndex, delta) => {
+              const visible = visibleEntries();
+              const target = visibleIndex + delta;
+              if (target < 0 || target >= visible.length) return;
+              const a = visible[visibleIndex];
+              const b = visible[target];
+              [order[a.index], order[b.index]] = [order[b.index], order[a.index]];
               render();
               changed();
             };
             const render = () => {
               node.replaceChildren();
-              order.forEach((id, index) => {
+              if (!installedChecked) {
+                node.appendChild(ui.h('div', 'tdesc', text.checkingInstalled));
+                return;
+              }
+              const visible = visibleEntries();
+              visible.forEach(({ id, player }, visibleIndex) => {
                 const row = ui.rowbar();
-                const player = players.find(item => item.id === id);
                 row.draggable = true;
                 row.title = text.dragHint;
-                row.addEventListener('dragstart', () => { dragIndex = index; });
+                row.addEventListener('dragstart', () => { dragId = id; });
                 row.addEventListener('dragover', event => event.preventDefault());
                 row.addEventListener('drop', event => {
                   event.preventDefault();
-                  if (dragIndex < 0 || dragIndex === index) return;
-                  const [moved] = order.splice(dragIndex, 1);
-                  order.splice(index, 0, moved);
-                  dragIndex = -1;
+                  if (!dragId || dragId === id) { dragId = null; return; }
+                  const ids = visible.map(item => item.id);
+                  const from = ids.indexOf(dragId);
+                  const to = ids.indexOf(id);
+                  dragId = null;
+                  if (from < 0 || to < 0 || from === to) return;
+                  const [moved] = ids.splice(from, 1);
+                  ids.splice(to, 0, moved);
+                  // 只交换可见项占用的位置，被隐藏的未安装官方项保持原位。
+                  visible.forEach((item, pos) => { order[item.index] = ids[pos]; });
                   render();
                   changed();
                 });
-                row.addEventListener('dragend', () => { dragIndex = -1; });
-                row.append(ui.pill(String(index + 1), 'plain'), ui.h('span', 'grow'), ui.h('span', '', nameOf(id)));
+                row.addEventListener('dragend', () => { dragId = null; });
+                row.append(ui.pill(String(visibleIndex + 1), 'plain'), ui.h('span', 'grow'), ui.h('span', '', nameOf(id)));
                 if (player && !player.timeline) row.append(ui.pill(text.noTimeline, 'plain'));
+                if (player && !player.custom && installedPlayers !== null && !installedPlayers.has(player.id))
+                  row.append(ui.pill(text.notInstalled, 'plain'));
                 if (player && player.custom) {
                   row.append(ui.pill(text.saved, 'plain'));
                   row.append(ui.button(text.forget, {
@@ -301,14 +348,31 @@ export default {
                     },
                   }));
                 }
-                const up = ui.button(text.moveUp, { size: 'sm', onClick: () => move(index, -1) });
-                const down = ui.button(text.moveDown, { size: 'sm', onClick: () => move(index, 1) });
-                up.disabled = index === 0;
-                down.disabled = index === order.length - 1;
+                const up = ui.button(text.moveUp, { size: 'sm', onClick: () => move(visibleIndex, -1) });
+                const down = ui.button(text.moveDown, { size: 'sm', onClick: () => move(visibleIndex, 1) });
+                up.disabled = visibleIndex === 0;
+                down.disabled = visibleIndex === visible.length - 1;
                 row.append(up, down);
                 node.appendChild(row);
               });
+              if (!visible.length) node.appendChild(ui.h('div', 'tdesc', zh ? '没有检测到已安装的官方播放器。' : 'No installed official player detected.'));
+              const hidden = installedPlayers === null
+                ? 0
+                : players.filter(item => !item.custom && !installedPlayers.has(item.id)).length;
+              if (hidden > 0) {
+                const toggleRow = ui.rowbar();
+                toggleRow.append(ui.button(showAllOfficial ? text.hideUninstalled : text.showUninstalled(hidden), {
+                  size: 'sm',
+                  onClick: () => {
+                    showAllOfficial = !showAllOfficial;
+                    render();
+                    refreshSummaries();
+                  },
+                }));
+                node.appendChild(toggleRow);
+              }
             };
+            refreshPlayersUI = render;
             render();
             return { node, read: () => order.slice() };
           }
@@ -502,6 +566,16 @@ export default {
           status.classList.remove('bad');
           status.textContent = '';
           let payload;
+          const installedSettled = result => {
+            if (ctx.signal.aborted) return;
+            installedPlayers = result && result.known === true && Array.isArray(result.installed)
+              ? new Set(result.installed.map(id => String(id)))
+              : null;
+            installedChecked = true;
+            refreshPlayersUI();
+            refreshSummaries();
+          };
+          void ctx.invoke('installed').then(installedSettled, () => installedSettled(null));
           try {
             payload = await ctx.invoke('read');
           } catch (e) {
@@ -509,6 +583,7 @@ export default {
             return;
           }
           if (ctx.signal.aborted) return;
+          refreshPlayersUI = () => {};
           detailInfo = payload?.detail ?? null;
           initial = {};
           detailDesc = null;
@@ -583,9 +658,11 @@ export default {
           sessions: zh ? '当前媒体会话' : 'Media sessions',
           sessionsDesc: zh ? '系统当前暴露的媒体会话；macOS 下为系统「正在播放」' : 'Media sessions the system exposes; on macOS this is the system Now Playing session',
           empty: zh ? '当前没有可用的媒体会话' : 'No media session available',
-          checked: time => zh ? `检测于 ${time}，仅读取本机进程、安装信息与媒体会话。` : `Checked ${time}; local processes, installs and media sessions only.`,
+          summary: (installed, running, sessions) => zh
+            ? `已安装 ${installed} · 运行中 ${running} · 媒体会话 ${sessions}`
+            : `Installed ${installed} · Running ${running} · Sessions ${sessions}`,
+          checked: time => zh ? `检测于 ${time}` : `Checked ${time}`,
           failed: msg => zh ? `检测失败：${msg}` : `Check failed: ${msg}`,
-          notInstalled: zh ? '未检测到安装。安装后播放一首歌再重新检测。' : 'Not installed. Install it, play a track and recheck.',
           notRunning: zh ? '已安装但当前未运行。打开音乐软件并播放一首歌后重新检测。' : 'Installed but not running. Open the music app, play a track and recheck.',
           connectedHint: zh ? '已检测到媒体会话。如果「实时状态」仍显示无曲目，请到「读取诊断」重启读取器。' : 'A media session is visible. If Live status still shows no track, restart the reader from Reader diagnostics.',
           macHint: zh ? '播放一首歌后再检测；macOS 通过系统「正在播放」读取，通常不需要额外开关。' : 'Play a track and recheck; macOS reads the system Now Playing session, usually with no extra toggle.',
@@ -600,7 +677,7 @@ export default {
 
         const bar = ui.rowbar();
         const status = ui.msgline('');
-        const summary = ui.h('div');
+        const summary = ui.h('span', 'tdesc', '');
         // 官方播放器统一收进折叠卡：折叠时只列已安装的，展开后给出全部与开启方式。
         const official = ui.foldSheet('connection-official', { title: text.officialTitle, desc: text.officialDesc });
         const sessions = ui.table({
@@ -609,8 +686,8 @@ export default {
         });
         const sessionSection = ui.section(text.sessions, text.sessionsDesc);
         sessionSection.append(sessions.el);
-        bar.append(ui.h('span', 'grow'), ui.button(text.recheck, { size: 'sm', onClick: () => void load() }));
-        ctx.root.append(bar, summary, official.el, sessionSection, status);
+        bar.append(summary, ui.h('span', 'grow'), ui.button(text.recheck, { size: 'sm', onClick: () => void load() }));
+        ctx.root.append(bar, official.el, sessionSection, status);
 
         let state = { apps: [], sessions: [], error: '', currentPlayer: null, currentTrack: '', platform: '' };
 
@@ -623,11 +700,11 @@ export default {
           if (name === 'stopped') return zh ? '已停止' : 'Stopped';
           return value || '-';
         };
-        const hint = app => {
-          if (!app.installed) return text.notInstalled;
-          if (!app.running) return text.notRunning;
+        const stateHint = app => {
+          if (!app.installed) return '';
           if (hasSession(app)) return text.connectedHint;
-          return (zh ? app.note : app.noteEn) || (state.platform === 'darwin' ? text.macHint : text.neteaseHint);
+          if (!app.running) return text.notRunning;
+          return app.id === 'netease' ? text.neteaseHint : '';
         };
         const renderApps = () => {
           const installed = state.apps.filter(app => app.installed);
@@ -638,7 +715,7 @@ export default {
           official.body.replaceChildren();
           for (const app of list) {
             const linked = hasSession(app);
-            const sheet = ui.sheet({ title: appName(app), desc: app.version ? `${zh ? '版本' : 'Version'} ${app.version}` : undefined });
+            const sheet = ui.sheet({ title: app.version ? `${appName(app)} · ${app.version}` : appName(app) });
             const pills = ui.rowbar();
             pills.append(
               ui.pill(app.installed ? text.installed : text.missing, app.installed ? 'on' : 'plain'),
@@ -647,10 +724,11 @@ export default {
             );
             if (state.currentPlayer === app.id) pills.append(ui.pill(text.readingNow, 'on'));
             sheet.body.appendChild(pills);
-            if (app.path) sheet.body.appendChild(ui.h('div', 'tdesc', String(app.path)));
+            if (app.installed && app.path) sheet.body.appendChild(ui.h('div', 'tdesc', String(app.path)));
             const capability = zh ? app.note : app.noteEn;
             if (capability) sheet.body.appendChild(ui.h('div', 'tdesc', capability));
-            sheet.body.appendChild(ui.h('div', 'tdesc', hint(app)));
+            const hint = stateHint(app);
+            if (hint && hint !== capability) sheet.body.appendChild(ui.h('div', 'tdesc', hint));
             official.body.appendChild(sheet.el);
           }
           if (!list.length) official.body.appendChild(ui.placeholder(text.officialEmpty));
@@ -666,11 +744,9 @@ export default {
             currentTrack: data?.currentTrack ? String(data.currentTrack) : '',
             platform: data?.platform ? String(data.platform) : '',
           };
-          summary.replaceChildren(ui.statgrid([
-            { k: text.installed, v: state.apps.filter(app => app.installed).length, unit: zh ? '个' : '', accent: true },
-            { k: text.running, v: state.apps.filter(app => app.running).length, unit: zh ? '个' : '' },
-            { k: text.sessions, v: state.sessions.length, unit: zh ? '个' : '' },
-          ]));
+          const installedCount = state.apps.filter(app => app.installed).length;
+          const runningCount = state.apps.filter(app => app.running).length;
+          summary.textContent = text.summary(installedCount, runningCount, state.sessions.length);
           renderApps();
           sessions.clear(state.sessions.length ? '' : text.empty);
           const actionCell = session => {

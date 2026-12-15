@@ -1,10 +1,10 @@
 # Windows PowerShell 5.1; one-shot JSON snapshot for the connection check panel.
 # Reads installed/running official music apps and the SMTC sessions Windows exposes.
 # ASCII-only: PowerShell 5.1 reads this file without a UTF-8 BOM as ANSI.
+param([switch]$AppsOnly)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
 function Await-WinRT($operation, $resultType) {
     $method = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
         $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and
@@ -17,27 +17,30 @@ function Await-WinRT($operation, $resultType) {
 
 $sessions = @()
 $errorText = ''
-try {
-    $managerType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
-    $propsType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType = WindowsRuntime]
-    $manager = Await-WinRT ($managerType::RequestAsync()) $managerType
-    foreach ($session in $manager.GetSessions()) {
-        $info = $session.GetPlaybackInfo()
-        $playback = $info.PlaybackStatus.ToString()
-        if ($playback -eq 'Closed') { continue }
-        $type = ''
-        try { $type = [string]$info.PlaybackType } catch {}
-        $title = ''
-        $artist = ''
-        try {
-            $props = Await-WinRT ($session.TryGetMediaPropertiesAsync()) $propsType
-            $title = $props.Title
-            $artist = $props.Artist
-        } catch {}
-        $sessions += @{ app = $session.SourceAppUserModelId; status = $playback; type = $type; title = $title; artist = $artist }
+if (-not $AppsOnly) {
+    Add-Type -AssemblyName System.Runtime.WindowsRuntime
+    try {
+        $managerType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
+        $propsType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType = WindowsRuntime]
+        $manager = Await-WinRT ($managerType::RequestAsync()) $managerType
+        foreach ($session in $manager.GetSessions()) {
+            $info = $session.GetPlaybackInfo()
+            $playback = $info.PlaybackStatus.ToString()
+            if ($playback -eq 'Closed') { continue }
+            $type = ''
+            try { $type = [string]$info.PlaybackType } catch {}
+            $title = ''
+            $artist = ''
+            try {
+                $props = Await-WinRT ($session.TryGetMediaPropertiesAsync()) $propsType
+                $title = $props.Title
+                $artist = $props.Artist
+            } catch {}
+            $sessions += @{ app = $session.SourceAppUserModelId; status = $playback; type = $type; title = $title; artist = $artist }
+        }
+    } catch {
+        $errorText = $_.Exception.Message
     }
-} catch {
-    $errorText = $_.Exception.Message
 }
 
 $apps = @(

@@ -791,11 +791,12 @@ export class MusicWorld implements World {
     return HEARING_DETAILS.some(item => item.id === value) ? value as HearingDetail : this.hearingStyle();
   }
   /** 「连接检查」只读本机进程、卸载表与 SMTC 会话，不修改任何第三方配置。 */
-  private async connectionStatus(): Promise<unknown> {
+  private async connectionStatus(appsOnly = false): Promise<unknown> {
     if (isMac()) return this.macConnectionStatus();
     try {
       const { stdout } = await execFileAsync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive',
-        '-ExecutionPolicy', 'Bypass', '-File', fileURLToPath(new URL('../scripts/smtc-status.ps1', import.meta.url))],
+        '-ExecutionPolicy', 'Bypass', '-File', fileURLToPath(new URL('../scripts/smtc-status.ps1', import.meta.url)),
+        ...(appsOnly ? ['-AppsOnly'] : [])],
       { windowsHide: true, timeout: 15_000, maxBuffer: 512 * 1024, encoding: 'utf8' });
       const text = stdout.trim();
       if (!text) return { apps: [], sessions: [], error: '没有返回检测结果' };
@@ -859,6 +860,25 @@ export class MusicWorld implements World {
         currentTrack: this.state.current ? `${this.state.current.title}${this.state.current.artist ? ' - ' + this.state.current.artist : ''}` : '' };
     } catch (error) {
       return { apps: [], sessions: [], error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+  /** 设置页「媒体读取」用：返回已安装的官方播放器 id；检测失败时 known=false，前端显示全部。 */
+  private async installedPlayers(): Promise<unknown> {
+    try {
+      const status = await this.connectionStatus(true) as {
+        apps?: Array<{ id?: unknown; installed?: unknown }>;
+        error?: unknown;
+      };
+      const apps = Array.isArray(status?.apps) ? status.apps : [];
+      if (!apps.length) return { known: false, installed: [], error: status?.error ? String(status.error) : '' };
+      return {
+        known: true,
+        installed: apps.filter(app => app && app.installed === true)
+          .map(app => String(app.id ?? '')).filter(Boolean),
+        error: status?.error ? String(status.error) : '',
+      };
+    } catch (error) {
+      return { known: false, installed: [], error: error instanceof Error ? error.message : String(error) };
     }
   }
   /** macOS「连接检查」：应用安装/运行状态 + 系统「正在播放」。 */
@@ -1012,6 +1032,7 @@ export class MusicWorld implements World {
         if (panel === 'data-cleanup' && method === 'prune') return this.cleanupPrune(args?.[0]);
         if (panel === 'data-cleanup') throw new Error('未知的数据清理请求');
         if (panel === 'settings' && method === 'read') return this.settingsPayload();
+        if (panel === 'settings' && method === 'installed') return this.installedPlayers();
         if (panel === 'settings' && method === 'hearing-models') return this.hearingModels(args);
         if (panel === 'settings' && method === 'hearing-probe') return this.hearingProbe(args);
         if (panel === 'settings' && method === 'restart-world') {
