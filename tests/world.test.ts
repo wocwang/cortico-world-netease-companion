@@ -105,7 +105,8 @@ test('webUi 提供实时状态面板与快照', async () => {
   assert.equal(hearing.title, '音频陪听');
   assert.deepEqual(hearing.fields.map((field: any) => field.key),
     ['audioHearing', 'audioClipSeconds', 'audioSegments', 'listenSession', 'hearingModel', 'hearingBaseUrl', 'hearingModelName',
-      'hearingDetail', 'audioStatus', 'hearingApiKey']);
+      'hearingDetail', 'localHearing', 'localHearingThreshold', 'localHearingIdleSeconds', 'localHearingPreload',
+      'audioStatus', 'hearingApiKey']);
   assert.match(hearing.fields.at(-2).value, /音频陪听未开启/);
   assert.equal(hearing.fields.at(-1).secret, true);
   assert.equal(hearing.fields.at(-1).value, '');
@@ -113,6 +114,13 @@ test('webUi 提供实时状态面板与快照', async () => {
   assert.equal(detail.value, 'standard');
   assert.deepEqual(detail.options.map((option: any) => option.value),
     ['brief', 'standard', 'professional', 'raw']);
+  const localEngine = hearing.fields.find((field: any) => field.key === 'localHearing');
+  assert.equal(localEngine.value, 'off');
+  assert.deepEqual(localEngine.options.map((option: any) => option.value), ['off', 'ced', 'clap', 'both']);
+  assert.equal(hearing.fields.find((field: any) => field.key === 'localHearingThreshold').value, 0.2);
+  assert.equal(hearing.fields.find((field: any) => field.key === 'localHearingIdleSeconds').value, 180);
+  assert.equal(hearing.fields.find((field: any) => field.key === 'localHearingPreload').value, false);
+  assert.equal(hearing.fields.some((field: any) => field.key === 'localHearingMirror'), false);
   assert.deepEqual(reader.players.map((player: any) => player.id), ['netease', 'qq', 'kugou', 'kuwo', 'qishui', 'spotify', 'apple', 'youtube']);
   assert.equal(reader.fields[0].value.join(','), 'netease,qq,kugou,kuwo,qishui,spotify,apple,youtube');
   const diagnostics = await web.invoke!('reader-diagnostics', 'snapshot', []) as any;

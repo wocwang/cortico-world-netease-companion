@@ -1,6 +1,15 @@
 # 第三方代码与许可
 
-本项目的部分实现参考或改编自以下 MIT 许可项目。
+本项目的部分实现参考或改编自以下 MIT 许可项目；本机听音功能另使用以下第三方依赖与模型权重（仅在用户启用并下载对应模型时使用，模型文件不随本项目分发）。
+
+## 运行依赖与模型
+
+- **@huggingface/transformers**（npm）：Transformers.js，Apache-2.0；用于在 Node 中运行 CLAP 模型。
+- **onnxruntime-node**（npm）：ONNX Runtime，MIT；随 Transformers.js 使用，其平台原生库随 npm 安装分发。
+- **sherpa-onnx-node / sherpa-onnx**（npm）：Apache-2.0；用于运行 CED-small 音频标签模型。
+- **k2-fsa/sherpa-onnx-ced-small-audio-tagging-2024-04-19**：CED（Consistent Ensemble Distillation）音频标签模型，Apache-2.0；由用户手动从镜像下载。
+- **Xenova/clap-htsat-unfused**（基于 laion/clap-htsat-unfused）：LAION-CLAP 零样本音频分类模型及其 ONNX 转换，Apache-2.0；由用户手动从镜像下载。
+- 本项目的 CED 中文标签映射与 CLAP 英文 prompt 列表为自行编写，不复制上述仓库代码。
 
 ## Sakayume02/cortico-world-music
 

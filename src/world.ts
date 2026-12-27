@@ -7,10 +7,13 @@ import { fileURLToPath } from 'node:url';
 import type { BlobInput, StoragePart, ToolDef, ToolOutcome, World, WorldHost, WorldWebUiDecl } from 'cortico/core/types.ts';
 import {
   audioLimits, autoLabel, autoPlayerId, configGroups, commentLimits, customPlayerIds, DETAIL_PRESETS, detailLevelOf,
-  ESTIMATE_CHARS, estimateEventChars, EVENT_CHAR_BUDGET, HEARING_DETAILS, isBlacklistedApp, isAutoPlayer, lyricLimits,
-  listeningLimits, matchPlayer, normalizeConfigPatch, parseAutoBlacklist, parseCustomPlayers, PLAYERS, playerEnv,
-  playerOrder, segmentLimits, type HearingDetail, type MusicConfig,
+  ESTIMATE_CHARS, estimateEventChars, EVENT_CHAR_BUDGET, HEARING_DETAILS, isBlacklistedApp, isAutoPlayer,
+  LOCAL_HEARING_ENGINES, localHearingLimits, lyricLimits, listeningLimits, matchPlayer, normalizeConfigPatch,
+  parseAutoBlacklist, parseCustomPlayers, PLAYERS, playerEnv, playerOrder, segmentLimits,
+  type HearingDetail, type MusicConfig,
 } from './config.ts';
+import { LocalHearingManager, type LocalEngineId } from './local-hearing.ts';
+import type { LocalTagOutcome } from './local-tags.ts';
 import { WindowsHearing, UnsupportedHearing, type HearingSource } from './hearing.ts';
 import { analyzeClip, listHearingModels, probeToneWav } from './cloud-hearing.ts';
 import { WindowsReader, type Reader, type ReaderDiagnostics } from './reader.ts';
@@ -139,6 +142,12 @@ export class MusicWorld implements World {
   private lastAudio = '';
   /** 最近一次外部听歌模型的失败原因；成功后清空。 */
   private lastHearingError = '';
+  /** 本机听音模型：按需下载、独立进程懒加载、空闲自动卸载。 */
+  private localHearing: LocalHearingManager;
+  /** 最近一次本机标签的结果摘要，给设置页状态用。 */
+  private lastLocal = '';
+  /** 开始播放时预热的心跳时间，用来避免播放期间被空闲卸载。 */
+  private lastLocalWarmAt = 0;
   /** 用户要求后运行的会话式听音；换歌/换视频或到时会自动清空。 */
   private listenRun?: ListenSessionState;
   private listenTimer?: ReturnType<typeof setInterval>;
@@ -180,6 +189,7 @@ export class MusicWorld implements World {
     this.reader = reader ?? (isMac() ? new DarwinReader() : new WindowsReader(cfg));
     this.hearing = hearing ?? (isMac() ? new UnsupportedHearing() : new WindowsHearing());
     this.localDir = preferencesDir;
+    this.localHearing = new LocalHearingManager(preferencesDir, () => this.cfg);
     if (preferencesDir) {
       const memory = () => this.memoryDir();
       const local = () => this.mergeLocal();
@@ -700,7 +710,12 @@ export class MusicWorld implements World {
                       value: item.id, label: item.label, labelEn: item.labelEn,
                       note: item.note, noteEn: item.noteEn,
                     }))
-                    : prop.enum.map(value => ({ value, label: value, labelEn: value })),
+                    : key === 'localHearing'
+                      ? LOCAL_HEARING_ENGINES.map(item => ({
+                        value: item.id, label: item.label, labelEn: item.labelEn,
+                        note: item.note, noteEn: item.noteEn,
+                      }))
+                      : prop.enum.map(value => ({ value, label: value, labelEn: value })),
                 } : {}),
               };
             }),
@@ -723,6 +738,82 @@ export class MusicWorld implements World {
       }),
     };
   }
+  /** 本机听音是否在配置里选中。 */
+  private localConfigured(): boolean {
+    return localHearingLimits(this.cfg).engines.length > 0;
+  }
+  /** 本机听音是否有已下载就绪的引擎。 */
+  private localReady(): boolean {
+    return this.localConfigured() && this.localHearing.availableEngines().length > 0;
+  }
+  /** 本机标签结果的一句话摘要（给工具回执与状态用）。 */
+  private localNote(local?: LocalTagOutcome): string {
+    if (!local) return '';
+    if (local.status === 'ok') {
+      if (!local.tags.length) return '本机标签为空';
+      return '本机标签：' + local.tags.slice(0, 6).map(tag => `${tag.label}(${tag.score})`).join('、');
+    }
+    if (local.reason === 'model-not-downloaded') return '本机听音模型未下载';
+    if (local.reason === 'failed') return `本机标签失败${local.error ? `：${local.error}` : ''}`;
+    return '';
+  }
+  /** 本机标签写进事件 hearing.local 的对象形状。 */
+  private localHearingField(local: Extract<LocalTagOutcome, { status: 'ok' }>): Record<string, unknown> {
+    return { status: 'ok', engine: local.engine, ms: local.ms, tags: local.tags };
+  }
+  /** 开始播放时预热：只在开关打开、模型已下载且歌曲在播放时周期性续期，避免播放中被卸载。 */
+  private maintainLocalWarm(now: number): void {
+    const limits = localHearingLimits(this.cfg);
+    if (!limits.preload || !limits.engines.length) return;
+    const track = this.state.current;
+    if (!track || track.status !== 'playing') return;
+    if (!this.localHearing.availableEngines().length) return;
+    if (now - this.lastLocalWarmAt < 60_000) return;
+    this.lastLocalWarmAt = now;
+    this.localHearing.warm();
+  }
+  private localTagText(engine: string): string {
+    if (engine === 'ced') return 'CED-small';
+    if (engine === 'clap') return 'CLAP';
+    if (engine === 'ced+clap') return 'CED-small + CLAP';
+    return engine || '—';
+  }
+  private localHearingStatus(): Record<string, unknown> {
+    const status = this.localHearing.status();
+    const limits = localHearingLimits(this.cfg);
+    return {
+      status: 'ok', ...status, engine: limits.engine,
+      ready: this.localHearing.availableEngines(), missing: this.localHearing.missingEngines(),
+    };
+  }
+  /** 设置页「下载模型」：只有这个入口会下载权重，底座与运行期不会自动下载。 */
+  private async localHearingDownload(arg: unknown): Promise<Record<string, unknown>> {
+    const engine = arg === 'ced' || arg === 'clap' ? arg as LocalEngineId : null;
+    if (!engine) return { status: 'error', error: '未知的本机模型' };
+    const state = await this.localHearing.download(engine);
+    if (state.error) return { status: 'error', error: state.error, model: engine, state, ...this.localHearing.status() };
+    return { status: 'ok', model: engine, state, ...this.localHearing.status() };
+  }
+  /** 设置页「删除模型」：停掉对应进程并删掉该引擎的模型文件。 */
+  private localHearingDelete(arg: unknown): Record<string, unknown> {
+    const engine = arg === 'ced' || arg === 'clap' ? arg as LocalEngineId : null;
+    if (!engine) return { status: 'error', error: '未知的本机模型' };
+    const state = this.localHearing.deleteModel(engine);
+    this.lastLocal = '';
+    return { status: 'ok', model: engine, state, ...this.localHearing.status() };
+  }
+  /** 设置页「测试本机听音」：用 1.5 秒合成音验证已下载模型能否推理；不会触发下载。 */
+  private async localHearingProbe(): Promise<Record<string, unknown>> {
+    const engines = this.localHearing.availableEngines();
+    if (!engines.length) return { status: 'error', error: '本机模型未下载或未选择引擎' };
+    const tone = probeToneWav();
+    const result = await this.localHearing.tag(tone.bytes, tone.seconds);
+    if (result.status === 'ok') {
+      this.lastLocal = this.localNote(result);
+      return { status: 'ok', ms: result.ms, engine: result.engine, tags: result.tags };
+    }
+    return { status: 'error', error: result.error || (result.reason === 'model-not-downloaded' ? '本机模型未下载' : result.reason) };
+  }
   private audioStatus(): string {
     if (isMac()) return 'macOS 暂不支持系统音频采集；文字评论、歌词与百科不受影响';
     const parts: string[] = [];
@@ -742,6 +833,14 @@ export class MusicWorld implements World {
         + (run.remaining !== null ? `，剩余 ${run.remaining} 段` : ''));
     } else if (this.lastListenEnd) parts.push(`上次听音会话：${this.lastListenEnd}`);
     if (this.lastHearingError) parts.push(`上次外部听歌失败：${this.lastHearingError}`);
+    const local = localHearingLimits(this.cfg);
+    if (local.engines.length) {
+      const missing = this.localHearing.missingEngines();
+      parts.push(missing.length
+        ? `本机标签：${this.localTagText(local.engines.join('+'))}（${missing.map(id => this.localTagText(id)).join('、')} 未下载）`
+        : `本机标签：${this.localTagText(local.engines.join('+'))} 已就绪`);
+      if (this.lastLocal) parts.push(this.lastLocal);
+    }
     if (this.lastAudio) parts.push(`上次：${this.lastAudio}`);
     return parts.join('；');
   }
@@ -1035,6 +1134,10 @@ export class MusicWorld implements World {
         if (panel === 'settings' && method === 'installed') return this.installedPlayers();
         if (panel === 'settings' && method === 'hearing-models') return this.hearingModels(args);
         if (panel === 'settings' && method === 'hearing-probe') return this.hearingProbe(args);
+        if (panel === 'settings' && method === 'local-status') return this.localHearingStatus();
+        if (panel === 'settings' && method === 'local-download') return this.localHearingDownload(args?.[0]);
+        if (panel === 'settings' && method === 'local-delete') return this.localHearingDelete(args?.[0]);
+        if (panel === 'settings' && method === 'local-probe') return this.localHearingProbe();
         if (panel === 'settings' && method === 'restart-world') {
           if (!this.secrets?.restart) return { result: 'unavailable' };
           this.secrets.restart();
@@ -1387,6 +1490,7 @@ export class MusicWorld implements World {
     this.lastActionAt = 0;
     this.playback = new PlaybackStateTracker();
     if (this.cfg.audioHearing === true || this.cfg.hearingModel === true) this.hearing.warm?.();
+    this.lastLocalWarmAt = 0;
     void this.ensureMigration();
     this.startReader(generation);
     this.timer = setInterval(() => { void this.tick(); }, 1000);
@@ -1624,6 +1728,7 @@ export class MusicWorld implements World {
     }
   }
   async tick(now = Date.now()): Promise<void> {
+    this.maintainLocalWarm(now);
     const host = this.host;
     if (this.retryAt - now > 30_000) this.retryAt = 0;
     if (!host || this.pending || now < this.retryAt) return;
@@ -1919,8 +2024,12 @@ export class MusicWorld implements World {
     if (isMac()) return JSON.stringify({ status: 'unavailable', reason: 'macOS 暂不支持系统音频采集' });
     const audioOn = this.cfg.audioHearing === true;
     const externalOn = this.cfg.hearingModel === true;
-    if (!audioOn && !externalOn)
-      return JSON.stringify({ status: 'disabled', reason: '音频陪听和外部听歌模型都未开启；需要先在设置里开启一个' });
+    const localConfigured = this.localConfigured();
+    const localReady = localConfigured && this.localReady();
+    if (!audioOn && !externalOn && !localConfigured)
+      return JSON.stringify({ status: 'disabled', reason: '音频陪听、外部听歌模型与本机听音都未开启；需要先在设置里开启一个' });
+    if (!audioOn && !externalOn && localConfigured && !localReady)
+      return JSON.stringify({ status: 'unavailable', reason: '本机听音模型未下载；请先在设置「音频陪听」里点对应模型的「下载」' });
     const sourceTrack = this.state.current;
     if (!this.listenSourceAllowed(sourceTrack?.app, sourceTrack?.player) && !this.currentVideo())
       return JSON.stringify({
@@ -1952,10 +2061,17 @@ export class MusicWorld implements World {
     }
     const actual = round1(clip.seconds);
     const hostAccepts = this.host?.modelFacts?.accepts('audio/wav') === true;
+    const local = localReady ? await this.localHearing.tag(clip.bytes, clip.seconds) : undefined;
+    const localResult = local && local.status === 'ok' ? local : undefined;
+    if (local) {
+      this.lastLocal = this.localNote(local);
+      if (local.status === 'skipped' && local.reason === 'failed') this.lastHearingError = local.error || '本机标签失败';
+    }
     if (audioOn && hostAccepts) {
-      this.lastAudio = `按需截取 ${actual} 秒，交由当前模型`;
+      this.lastAudio = `按需截取 ${actual} 秒，交由当前模型${localResult ? '，本机标签已附' : ''}`;
       return {
         text: `已截取${mode === 'next' ? `刚才这 ${actual} 秒` : `最近 ${actual} 秒`}系统声音，音频随本回执附上。`
+          + (localResult ? `\n${this.localNote(localResult)}（只作参考，不要当成确定曲风或情绪）。` : '')
           + '只根据这段音频描述实际听到的内容；听不清、被静音或不像音乐时如实说明。'
           + '不要推测整首歌，也不要逐字转写歌词。'
           + (externalOn ? '本次由当前模型直接听，外部听歌模型没有重复调用。' : ''),
@@ -1967,15 +2083,31 @@ export class MusicWorld implements World {
       const result = await analyzeClip(clip.bytes, clip.seconds,
         { base: this.cfg.hearingBaseUrl, model: this.cfg.hearingModelName, key: this.hearingKey(), style }, signal);
       this.lastHearingError = result.ok ? '' : result.error;
-      this.lastAudio = result.ok ? `按需截取 ${actual} 秒，外部分析成功` : '按需截取后外部分析失败';
+      this.lastAudio = result.ok
+        ? `按需截取 ${actual} 秒，外部分析成功${localResult ? '，本机标签已附' : ''}`
+        : '按需截取后外部分析失败';
       return JSON.stringify(result.ok
         ? {
-          status: 'ok', mode, style, seconds: actual, hearing: result.answer,
+          status: 'ok', mode, style, seconds: actual,
+          hearing: { ...result.answer, ...(localResult ? { local: this.localHearingField(localResult) } : {}) },
+          ...(localResult ? { local: this.localHearingField(localResult) } : {}),
           note: '这是外部听歌模型对这一小段的描述，只代表这几秒；不要推测整首，不要逐字转写歌词。',
         }
-        : { status: 'error', mode, style, seconds: actual, reason: result.error });
+        : {
+          status: 'error', mode, style, seconds: actual, reason: result.error,
+          ...(localResult ? { local: this.localHearingField(localResult) } : {}),
+        });
     }
-    return JSON.stringify({ status: 'unavailable', reason: '当前模型不支持音频输入，且外部听歌模型未开启' });
+    if (localResult) {
+      this.lastAudio = `按需截取 ${actual} 秒，本机标签成功`;
+      return JSON.stringify({
+        status: 'ok', mode: 'local', seconds: actual,
+        hearing: { status: 'ok', mode: 'local', local: this.localHearingField(localResult) },
+        local: this.localHearingField(localResult),
+        note: '本机听音标签只作参考，只代表这几秒；不要据此编造整首或逐字转写歌词。',
+      });
+    }
+    return JSON.stringify({ status: 'unavailable', reason: '当前模型不支持音频输入，外部听歌模型未开启，本机听音也不可用' });
   }
   /** 官方播放器或「连接检查」里保存过的应用才允许作为听音源。 */
   private listenSourceAllowed(app?: string, player?: string): boolean {
@@ -2015,11 +2147,18 @@ export class MusicWorld implements World {
       return JSON.stringify({ status: 'disabled', reason: '会话式听音未开启；请在设置「音频陪听」里打开「允许会话式听音」后再试' });
     const audioOn = this.cfg.audioHearing === true;
     const externalOn = this.cfg.hearingModel === true;
+    const localConfigured = this.localConfigured();
+    const localReady = localConfigured && this.localReady();
     const hostAccepts = this.host?.modelFacts?.accepts('audio/wav') === true;
-    if (!(audioOn && hostAccepts) && !externalOn)
+    if (!(audioOn && hostAccepts) && !externalOn && !localReady)
       return JSON.stringify({ status: 'disabled', reason: audioOn
-        ? '当前模型不支持音频输入，且外部听歌模型未开启' : '音频陪听和外部听歌模型都未开启；需要先开启一个' });
-    if (!(audioOn && hostAccepts) && !this.hearingKey())
+        ? (localConfigured && !localReady
+          ? '当前模型不支持音频输入，外部听歌模型未开启，本机听音模型也未下载'
+          : '当前模型不支持音频输入，且外部听歌模型与本机听音都未开启')
+        : (localConfigured && !localReady
+          ? '本机听音模型未下载；请先在设置里点对应模型的「下载」'
+          : '音频陪听、外部听歌模型与本机听音都未开启；需要先开启一个') });
+    if (!(audioOn && hostAccepts) && !localReady && !this.hearingKey())
       return JSON.stringify({ status: 'disabled', reason: '外部听歌模型缺少密钥' });
     const requested = ['auto', 'track', 'video', 'timed'].includes(String(args.scope)) ? String(args.scope) : 'auto';
     const track = this.state.current;
@@ -2145,21 +2284,39 @@ export class MusicWorld implements World {
       return;
     }
     const hostAccepts = host.modelFacts?.accepts('audio/wav') === true;
+    const localWanted = this.localConfigured();
+    const localReady = localWanted && this.localReady();
     let blobs: BlobInput[] = [];
-    let hearing: Record<string, unknown> | undefined;
+    let externalHearing: Record<string, unknown> | undefined;
+    let local: LocalTagOutcome | undefined;
     if (this.cfg.audioHearing === true && hostAccepts) {
       blobs = [{ bytes: clip.bytes, mime: clip.mime, name: clip.name, fallbackText: clip.fallbackText }];
       this.lastAudio = `会话听音截取 ${round1(clip.seconds)} 秒，交由当前模型`;
-    } else if (this.cfg.hearingModel === true) {
+    }
+    if (this.cfg.hearingModel === true) {
       const style = this.hearingStyle();
       const result = await analyzeClip(clip.bytes, clip.seconds,
         { base: this.cfg.hearingBaseUrl, model: this.cfg.hearingModelName, key: this.hearingKey(), style }, this.abort.signal);
       this.lastHearingError = result.ok ? '' : result.error;
-      hearing = result.ok
+      externalHearing = result.ok
         ? { status: 'ok', mode: style, ...result.answer }
         : { status: 'error', mode: style, error: result.error };
-      this.lastAudio = result.ok ? `会话听音截取 ${round1(clip.seconds)} 秒，外部分析成功` : '会话听音外部分析失败';
-    } else return;
+      if (!blobs.length) this.lastAudio = result.ok
+        ? `会话听音截取 ${round1(clip.seconds)} 秒，外部分析成功`
+        : '会话听音外部分析失败';
+    }
+    if (localReady) {
+      local = await this.localHearing.tag(clip.bytes, clip.seconds);
+      this.lastLocal = this.localNote(local);
+      if (local.status === 'skipped' && local.reason === 'failed') this.lastHearingError = local.error || '本机标签失败';
+    }
+    const localResult = local && local.status === 'ok' ? local : undefined;
+    let hearing: Record<string, unknown> | undefined;
+    if (localResult) {
+      hearing = { ...(externalHearing ?? { status: 'ok', mode: 'local' }), local: this.localHearingField(localResult) };
+      if (!externalHearing || externalHearing.status !== 'ok') hearing.status = 'ok';
+    } else if (externalHearing) hearing = externalHearing;
+    if (!blobs.length && !hearing) return;
     const track = this.state.current;
     const video = run.scope === 'video' ? this.currentVideo() : null;
     const index = run.chunks + 1;
@@ -2194,12 +2351,13 @@ export class MusicWorld implements World {
   }
   /** 音频陪听：只在用户开启、当前端点接受音频、且本次事件需要时切一段。
    *  同一首的已听区间按实际切片累积，完全覆盖的片段不再重复发送。
-   *  外部听歌模型与主模型原声相互独立，可以只开其中一个。 */
+   *  外部听歌模型、本机听音标签与主模型原声相互独立，可以只开其中一个。 */
   private async audioBlobs(segment: boolean, host: WorldHost, track: Track):
   Promise<{ blobs: BlobInput[]; meta?: Record<string, unknown>; hearing?: Record<string, unknown> }> {
     const none: { blobs: BlobInput[] } = { blobs: [] };
     if (segment && this.cfg.audioSegments !== true) return none;
-    if (this.cfg.audioHearing !== true && this.cfg.hearingModel !== true) return none;
+    const localConfigured = this.localConfigured();
+    if (this.cfg.audioHearing !== true && this.cfg.hearingModel !== true && !localConfigured) return none;
     if (!this.listenSourceAllowed(track.app, track.player)) {
       this.lastAudio = '当前播放器未保存到白名单，未采集声音';
       return { blobs: [], meta: { skipped: 'unsaved-source' } };
@@ -2208,14 +2366,19 @@ export class MusicWorld implements World {
     const accepts = host.modelFacts?.accepts('audio/wav') === true;
     const rawWanted = this.cfg.audioHearing === true && accepts;
     const externalWanted = this.cfg.hearingModel === true;
-    if (!rawWanted && !externalWanted) {
+    const localReady = localConfigured && this.localReady();
+    if (!rawWanted && !externalWanted && !localReady) {
+      if (localConfigured) {
+        this.lastAudio = '本机听音模型未下载';
+        return { blobs: [], meta: { skipped: 'local-model-missing' } };
+      }
       if (this.cfg.audioHearing === true && !accepts) {
         this.lastAudio = '当前端点不支持音频输入，未发送声音';
         return { blobs: [], meta: { skipped: 'model-no-audio' } };
       }
       return none;
     }
-    if (!rawWanted && !key) {
+    if (!rawWanted && !localReady && !key) {
       this.lastAudio = '外部听歌模型未配置密钥';
       return { blobs: [], meta: { skipped: 'no-key' } };
     }
@@ -2241,20 +2404,32 @@ export class MusicWorld implements World {
       this.lastAudio = '没有取到系统声音';
       return { blobs: [], meta: { ...base, skipped: 'capture-failed' } };
     }
-    let hearing: Record<string, unknown> | undefined;
+    let externalHearing: Record<string, unknown> | undefined;
     if (externalWanted) {
       const style = this.hearingStyle();
       const result = await analyzeClip(clip.bytes, clip.seconds,
         { base: this.cfg.hearingBaseUrl, model: this.cfg.hearingModelName, key, style }, this.abort.signal);
       this.lastHearingError = result.ok ? '' : result.error;
-      hearing = result.ok
+      externalHearing = result.ok
         ? { status: 'ok', mode: style, ...result.answer }
         : { status: 'error', mode: style, error: result.error };
     }
+    let local: LocalTagOutcome | undefined;
+    if (localReady) {
+      local = await this.localHearing.tag(clip.bytes, clip.seconds);
+      this.lastLocal = this.localNote(local);
+      if (local.status === 'skipped' && local.reason === 'failed') this.lastHearingError = local.error || '本机标签失败';
+    }
+    const localResult = local && local.status === 'ok' ? local : undefined;
+    let hearing: Record<string, unknown> | undefined;
+    if (localResult) {
+      hearing = { ...(externalHearing ?? { status: 'ok', mode: 'local' }), local: this.localHearingField(localResult) };
+      if (!externalHearing || externalHearing.status !== 'ok') hearing.status = 'ok';
+    } else if (externalHearing) hearing = externalHearing;
     const usable = rawWanted || hearing?.status === 'ok';
     this.lastAudio = usable
-      ? `已附带 ${round1(clip.seconds)} 秒${hearing ? (hearing.status === 'ok' ? '，外部分析成功' : '，外部分析失败') : ''}`
-      : '声音已采集，但外部分析失败，未记录为已听';
+      ? `已附带 ${round1(clip.seconds)} 秒${externalHearing ? (externalHearing.status === 'ok' ? '，外部分析成功' : '，外部分析失败') : ''}${localResult ? '，本机标签成功' : ''}`
+      : '声音已采集，但外部或本机分析失败，未记录为已听';
     // 采集器刚启动时可能只有不足 N 秒；以实际切片长度为准，别把没听到的算进已听范围。
     const heardTo = Math.min(to, from + clip.seconds);
     if (usable) this.addHeard(from, heardTo);
@@ -2299,6 +2474,7 @@ export class MusicWorld implements World {
     this.host = undefined;
     await this.reader.stop();
     await this.hearing.stop();
+    this.localHearing.stop();
     this.state.update(null, Date.now());
   }
 }

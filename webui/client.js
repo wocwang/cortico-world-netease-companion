@@ -48,6 +48,11 @@ export default {
         let installedChecked = false;
         let showAllOfficial = false;
         let refreshPlayersUI = () => {};
+        // 本机听音模型状态（手动下载/删除，不自动下载）。
+        let localModels = null;
+        let localBusy = false;
+        let refreshLocalUI = () => {};
+        let localProbeLine = null;
 
         const bar = ui.rowbar();
         const status = ui.msgline('');
@@ -142,6 +147,33 @@ export default {
           });
         };
         const onOff = value => value === true ? text.on : value === false ? text.off : '—';
+        const localEngineIds = value => value === 'both' ? ['ced', 'clap'] : (value === 'ced' || value === 'clap') ? [value] : [];
+        const localEngineName = id => id === 'ced' ? 'CED-small' : id === 'clap' ? 'CLAP' : String(id || '—');
+        const localEngines = () => (localModels && localModels.engines) ? localModels.engines : null;
+        let localPollTimer = null;
+        const applyLocalStatus = res => {
+          if (!res || !res.engines) return;
+          localModels = { root: res.root, worker: res.worker, engines: res.engines, ready: res.ready, missing: res.missing, engine: res.engine };
+          refreshLocalUI();
+          refreshSummaries();
+        };
+        const loadLocalStatus = async () => {
+          try {
+            const res = await ctx.invoke('local-status', []);
+            applyLocalStatus(res);
+          } catch { /* 状态读取失败不影响设置页 */ }
+        };
+        const scheduleLocalPoll = () => {
+          if (localPollTimer || ctx.signal.aborted) return;
+          const engines = localEngines();
+          if (!engines || !['ced', 'clap'].some(id => engines[id] && engines[id].downloading)) return;
+          localPollTimer = setTimeout(async () => {
+            localPollTimer = null;
+            if (ctx.signal.aborted) return;
+            await loadLocalStatus();
+            scheduleLocalPoll();
+          }, 800);
+        };
         const summary = group => {
           const get = key => valueOf(group, key);
           if (Array.isArray(group.fields) && group.fields.length === 1 && group.fields[0].type === 'info')
@@ -170,9 +202,17 @@ export default {
                 const level = levelField && Array.isArray(levelField.options)
                   ? levelField.options.find(item => item.value === get('hearingDetail')) : null;
                 const levelText = level ? (zh ? level.label : (level.labelEn ?? level.label)) : (get('hearingDetail') || '—');
+                const localIds = localEngineIds(get('localHearing'));
+                const engines = localEngines();
+                const localText = !localIds.length
+                  ? (zh ? '关闭' : 'Off')
+                  : localIds.map(id => {
+                    const st = engines ? engines[id] : null;
+                    return `${localEngineName(id)}${st && !st.installed ? (zh ? '（未下载）' : ' (not downloaded)') : ''}`;
+                  }).join(' + ');
                 return zh
-                  ? `音频 ${onOff(get('audioHearing'))} · ${get('audioClipSeconds') ?? '—'} 秒 · 分段音频 ${onOff(get('audioSegments'))} · 会话听音 ${onOff(get('listenSession'))} · 外部模型 ${onOff(get('hearingModel'))} · 档位 ${levelText}`
-                  : `Audio ${onOff(get('audioHearing'))} · ${get('audioClipSeconds') ?? '—'}s · segments ${onOff(get('audioSegments'))} · sessions ${onOff(get('listenSession'))} · external ${onOff(get('hearingModel'))} · ${levelText}`;
+                  ? `音频 ${onOff(get('audioHearing'))} · ${get('audioClipSeconds') ?? '—'} 秒 · 分段音频 ${onOff(get('audioSegments'))} · 会话听音 ${onOff(get('listenSession'))} · 外部模型 ${onOff(get('hearingModel'))} · 档位 ${levelText} · 本机标签 ${localText}`
+                  : `Audio ${onOff(get('audioHearing'))} · ${get('audioClipSeconds') ?? '—'}s · segments ${onOff(get('audioSegments'))} · sessions ${onOff(get('listenSession'))} · external ${onOff(get('hearingModel'))} · ${levelText} · local ${localText}`;
               }
             case 'reader': {
               const stored = get('playerPriority');
@@ -206,6 +246,7 @@ export default {
         };
         const queueSave = group => {
           refreshSummaries();
+          if (group.kind === 'hearing') refreshLocalUI();
           timers.get(group.id)?.dispose();
           timers.set(group.id, ctx.timeout(() => {
             timers.delete(group.id);
@@ -560,9 +601,136 @@ export default {
           return row;
         };
 
+        /** 「音频陪听」的本机听音模型：只手动下载/删除/测试；选择引擎不会触发下载。 */
+        const localModelsRow = group => {
+          const row = ui.h('div', 'trow');
+          const label = ui.h('span', 'tlabel', zh ? '本机听音模型' : 'Local audio models');
+          const fieldWrap = ui.h('div', 'tfield');
+          const list = ui.h('div');
+          const bar = ui.rowbar();
+          const testBtn = ui.button(zh ? '测试本机听音' : 'Test local tagging', { size: 'sm', onClick: () => void probe() });
+          const resultLine = ui.h('div', 'tdesc', '');
+          const hint = ui.h('div', 'tdesc', zh
+            ? '模型只在点「下载」后才会下载；删除只移除对应引擎的文件，不影响另一个。worker 首次分析音频时加载，空闲超过设定秒数后自动退出。'
+            : 'Models download only when you click Download; Remove deletes that engine\'s files only. The worker loads on first analysis and exits after the idle timeout.');
+          const rootLine = ui.h('div', 'tdesc', '');
+          bar.append(testBtn, ui.h('span', 'grow'));
+          fieldWrap.append(list, rootLine, bar, resultLine, hint);
+          const desc = ui.h('span', 'tdesc', zh
+            ? 'CED-small ≈ 23MB；CLAP ≈ 156MB。下载失败或限流时会自动切换镜像；测试会发送 1.5 秒合成音验证已下载模型。'
+            : 'CED-small ≈ 23MB; CLAP ≈ 156MB. Mirrors switch automatically on failure; Test sends a 1.5 s tone to verify downloaded models.');
+          row.append(label, fieldWrap, desc);
+          localProbeLine = resultLine;
+
+          const fail = message => { resultLine.classList.add('bad'); resultLine.textContent = message; };
+          const done = message => { resultLine.classList.remove('bad'); resultLine.textContent = message; };
+
+          const downloadModel = async id => {
+            done(zh ? `正在下载 ${localEngineName(id)}（约 ${id === 'ced' ? '23MB' : '156MB'}）…` : `Downloading ${localEngineName(id)}…`);
+            try {
+              const pending = ctx.invoke('local-download', [id]);
+              // 下载期间轮询字节进度；下载完成后由 await 的结果刷新最终状态。
+              setTimeout(async () => {
+                if (ctx.signal.aborted) return;
+                await loadLocalStatus();
+                scheduleLocalPoll();
+              }, 400);
+              const res = await pending;
+              applyLocalStatus(res);
+              if (res && res.status === 'error') fail((zh ? '下载失败：' : 'Download failed: ') + (res.error || 'unknown'));
+              else done(zh ? `${localEngineName(id)} 已就绪` : `${localEngineName(id)} ready`);
+            } catch (e) {
+              fail((zh ? '下载失败：' : 'Download failed: ') + (e instanceof Error ? e.message : String(e)));
+            }
+            await loadLocalStatus();
+            scheduleLocalPoll();
+          };
+          const removeModel = async id => {
+            try {
+              const res = await ctx.invoke('local-delete', [id]);
+              if (res) applyLocalStatus(res);
+              done(zh ? `已删除 ${localEngineName(id)} 的模型文件` : `Removed ${localEngineName(id)} models`);
+            } catch (e) {
+              fail((zh ? '删除失败：' : 'Remove failed: ') + (e instanceof Error ? e.message : String(e)));
+            }
+          };
+          const probe = async () => {
+            if (localBusy) return;
+            localBusy = true;
+            refreshLocalUI();
+            done(zh ? '正在用测试音验证本机听音…' : 'Testing local tagging…');
+            try {
+              const res = await ctx.invoke('local-probe', []);
+              if (res && res.status === 'ok') {
+                const tags = Array.isArray(res.tags) ? res.tags.map(t => `${t.label}(${t.score})`).join('、') : '';
+                done(zh ? `本机听音可用 · ${res.ms} ms · ${tags || '无标签'}` : `OK · ${res.ms} ms · ${tags || 'no tags'}`);
+              } else fail((zh ? '本机听音测试失败：' : 'Test failed: ') + (res?.error || 'unknown'));
+            } catch (e) {
+              fail((zh ? '本机听音测试失败：' : 'Test failed: ') + (e instanceof Error ? e.message : String(e)));
+            } finally {
+              localBusy = false;
+              refreshLocalUI();
+            }
+          };
+
+          const render = () => {
+            list.replaceChildren();
+            const engines = localEngines();
+            rootLine.textContent = localModels && localModels.root
+              ? (zh ? `模型目录：${localModels.root}` : `Model folder: ${localModels.root}`)
+              : '';
+            const selectedIds = localEngineIds(currentValue('localHearing'));
+            for (const id of ['ced', 'clap']) {
+              const st = engines ? engines[id] : null;
+              const line = ui.rowbar();
+              line.append(ui.h('span', '', id === 'ced'
+                ? (zh ? 'CED-small（固定 AudioSet 标签，约 23MB）' : 'CED-small (fixed AudioSet tags, ~23MB)')
+                : (zh ? 'CLAP（开放词表零样本，约 156MB）' : 'CLAP (open vocabulary, ~156MB)')));
+              if (selectedIds.includes(id)) line.append(ui.pill(zh ? '已选择' : 'Selected', 'plain'));
+              line.append(ui.h('span', 'grow'));
+              if (!st) {
+                line.append(ui.pill(zh ? '读取中…' : 'Checking…', 'plain'));
+              } else if (st.downloading) {
+                const pct = st.totalBytes > 0 ? Math.min(100, Math.round(st.bytes / st.totalBytes * 100)) : 0;
+                line.append(ui.pill(zh ? `下载中 ${pct}%（${(st.bytes / 1048576).toFixed(0)}/${(st.totalBytes / 1048576).toFixed(0)}MB）` : `Downloading ${pct}%`, 'plain'));
+              } else if (st.installed) {
+                line.append(ui.pill(zh ? `已下载 ${(st.bytes / 1048576).toFixed(1)}MB` : `${(st.bytes / 1048576).toFixed(1)}MB`, 'plain'));
+                line.append(ui.button(zh ? '删除模型' : 'Remove', { size: 'sm', variant: 'danger', onClick: () => void removeModel(id) }));
+              } else {
+                line.append(ui.pill(zh ? '未下载' : 'Not downloaded', 'plain'));
+                line.append(ui.button(st.error ? (zh ? '重试' : 'Retry') : (zh ? '下载' : 'Download'), { size: 'sm', onClick: () => void downloadModel(id) }));
+              }
+              list.appendChild(line);
+              if (st && st.error && !st.downloading) list.appendChild(ui.h('div', 'tdesc', (zh ? '上次失败：' : 'Last error: ') + st.error));
+            }
+            if (engines) {
+              const missing = selectedIds.filter(id => !engines[id] || !engines[id].installed);
+              if (selectedIds.length && missing.length) {
+                list.appendChild(ui.h('div', 'tdesc', zh
+                  ? `已选择 ${selectedIds.map(localEngineName).join(' + ')}，但 ${missing.map(localEngineName).join('、')} 尚未下载；点上方对应行的「下载」后才会生效。`
+                  : `${selectedIds.map(localEngineName).join(' + ')} selected, but ${missing.map(localEngineName).join(', ')} not downloaded; click Download above to enable.`));
+              }
+              if (engines && (engines.ced?.error || engines.clap?.error)) {
+                // 错误已在对应行显示；这里保留 resultLine 给操作反馈。
+              }
+            }
+            const ready = engines && selectedIds.some(id => engines[id] && engines[id].installed && !engines[id].downloading);
+            testBtn.disabled = !ready || localBusy;
+            void group;
+          };
+          refreshLocalUI = render;
+          render();
+          return row;
+        };
+
         const load = async () => {
           for (const timer of timers.values()) timer.dispose();
           timers.clear();
+          if (localPollTimer) { clearTimeout(localPollTimer); localPollTimer = null; }
+          localModels = null;
+          localBusy = false;
+          refreshLocalUI = () => {};
+          if (localProbeLine) localProbeLine.textContent = '';
           status.classList.remove('bad');
           status.textContent = '';
           let payload;
@@ -621,11 +789,15 @@ export default {
             // 外部听歌模型支持模型列表与试听；macOS 的音频分组只有一条说明，不显示这行。
             if (group.kind === 'hearing' && group.fields.some(field => field.key === 'hearingModel'))
               sheet.body.appendChild(hearingProbeRow(group));
+            if (group.kind === 'hearing' && group.fields.some(field => field.key === 'localHearing'))
+              sheet.body.appendChild(localModelsRow(group));
             sheet.note.textContent = summary(group);
             host.appendChild(sheet.el);
           }
           refreshSummaries();
           if (!groups.length) host.appendChild(ui.placeholder(text.empty));
+          void loadLocalStatus();
+          scheduleLocalPoll();
         };
 
         void load();

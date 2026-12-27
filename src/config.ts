@@ -16,6 +16,22 @@ export const HEARING_DETAILS: ReadonlyArray<{
     note: '只发音频、不发提示词；回答按纯文本截断到 300 字。', noteEn: 'Audio only, no prompt; prose is truncated to 300 characters.' },
 ];
 
+/** 本机听音标签引擎：CED-small（固定 AudioSet 标签）与 CLAP（零样本自定义标签）。 */
+export type LocalHearingEngine = 'off' | 'ced' | 'clap' | 'both';
+
+export const LOCAL_HEARING_ENGINES: ReadonlyArray<{
+  id: LocalHearingEngine; label: string; labelEn: string; note: string; noteEn: string;
+}> = [
+  { id: 'off', label: '关闭', labelEn: 'Off',
+    note: '不运行本机标签模型；不影响音频陪听与外部听歌模型。', noteEn: 'No local tagger; audio listening and the external model are unaffected.' },
+  { id: 'ced', label: 'CED-small', labelEn: 'CED-small',
+    note: '约 23MB，50ms/10 秒；AudioSet 527 类固定标签，稳、快，适合人声/乐器/环境声。', noteEn: 'About 23MB, ~50ms per 10s; fixed 527 AudioSet classes, fast and stable for vocals, instruments and sounds.' },
+  { id: 'clap', label: 'CLAP', labelEn: 'CLAP',
+    note: '约 156MB，170–360ms/10 秒；开放词表，可自定义曲风/情绪/乐器标签；较重。', noteEn: 'About 156MB, 170–360ms per 10s; open vocabulary with custom genre/mood/instrument prompts; heavier.' },
+  { id: 'both', label: '两者都开', labelEn: 'Both',
+    note: 'CED-small 的稳定标签加上 CLAP 的语义标签；两者独立下载与删除。', noteEn: 'Stable CED tags plus CLAP semantic tags; models are downloaded and removed separately.' },
+];
+
 export interface MusicConfig {
   enabled: boolean;
   commentary: boolean;
@@ -74,6 +90,14 @@ export interface MusicConfig {
   hearingModelName: string;
   /** 外部听歌模型的提示词档位；标准档保持原有的结构化 JSON。 */
   hearingDetail: HearingDetail;
+  /** 本机听音标签引擎；模型不会自动下载，需在设置页手动下载。 */
+  localHearing: LocalHearingEngine;
+  /** 本机标签的分数阈值（0.05–0.95）；高于该值才放进事件。 */
+  localHearingThreshold: number;
+  /** 本机推理空闲自动卸载秒数（0＝不卸载）；只释放内存，不删模型文件。 */
+  localHearingIdleSeconds: number;
+  /** 开启陪听且开始播放时预热本机模型；不触发下载。 */
+  localHearingPreload: boolean;
 }
 export interface PlayerDef {
   id: string;
@@ -239,6 +263,8 @@ export const defaults = (): MusicConfig => ({
   listenSession: false,
   hearingModel: false, hearingBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
   hearingModelName: 'qwen-omni-turbo', hearingDetail: 'standard',
+  localHearing: 'off', localHearingThreshold: 0.2, localHearingIdleSeconds: 180,
+  localHearingPreload: false,
 });
 export function listeningLimits(cfg: MusicConfig): { tracks: number; artists: number; rankTracks: number; rankArtists: number } {
   const bounded = (value: number, fallback: number, min: number, max: number) =>
@@ -270,6 +296,21 @@ export function segmentLimits(cfg: MusicConfig): { count: number; everySeconds: 
 export function audioLimits(cfg: MusicConfig): { seconds: number } {
   const value = cfg.audioClipSeconds;
   return { seconds: Number.isFinite(value) ? Math.floor(Math.max(5, Math.min(30, value))) : 10 };
+}
+/** 本机听音配置归一化：引擎、阈值、空闲卸载秒数与预热。下载镜像由下载器自动选择，不在配置里。 */
+export function localHearingLimits(cfg: MusicConfig): {
+  engine: LocalHearingEngine; threshold: number; idleSeconds: number; preload: boolean;
+  engines: Array<'ced' | 'clap'>;
+} {
+  const engine: LocalHearingEngine = LOCAL_HEARING_ENGINES.some(item => item.id === cfg.localHearing)
+    ? cfg.localHearing : 'off';
+  const thresholdValue = Number(cfg.localHearingThreshold);
+  const threshold = Number.isFinite(thresholdValue) ? Math.round(Math.max(0.05, Math.min(0.95, thresholdValue)) * 100) / 100 : 0.2;
+  const idleValue = Number(cfg.localHearingIdleSeconds);
+  const idleSeconds = Number.isFinite(idleValue) ? Math.floor(Math.max(0, Math.min(3600, idleValue))) : 180;
+  const preload = cfg.localHearingPreload === true;
+  const engines: Array<'ced' | 'clap'> = engine === 'both' ? ['ced', 'clap'] : engine === 'off' ? [] : [engine];
+  return { engine, threshold, idleSeconds, preload, engines };
 }
 /** 信息档位：一个下拉同时控制评论条数、歌词行数、歌手/歌曲百科与提示串繁简。 */
 export type DetailLevel = 'light' | 'standard' | 'detailed';
@@ -446,6 +487,10 @@ export const configGroups: ConfigGroup[] = [
         'worlds.netease-music.hearingBaseUrl': { type: 'string', title: '外部听歌模型地址', description: 'OpenAI 兼容地址，默认阿里云百炼 compatible-mode；会请求 /chat/completions。', 'x-hot': false },
         'worlds.netease-music.hearingModelName': { type: 'string', title: '外部听歌模型名称', description: '默认 qwen-omni-turbo；也可填其他支持音频输入的模型。', 'x-hot': false },
         'worlds.netease-music.hearingDetail': { type: 'string', title: '提示词档位', enum: HEARING_DETAILS.map(item => item.id), description: '简略＝一句话；标准＝默认的结构化字段；专业＝补充曲风、编曲与录音质感；原样（实验）＝只发音频、不发提示词，回答按纯文本截断。', 'x-hot': false },
+        'worlds.netease-music.localHearing': { type: 'string', title: '本机听音标签', enum: LOCAL_HEARING_ENGINES.map(item => item.id), description: '默认关闭。离线在本机给音频打标签，结果放进事件 hearing.local；只改选择不会下载模型，需要在下方对应模型行点「下载」。', 'x-hot': false },
+        'worlds.netease-music.localHearingThreshold': { type: 'number', title: '本机标签分数阈值', minimum: 0.05, maximum: 0.95, description: '0.05–0.95，默认 0.2；低于该分数的标签不写入事件。CLAP 标签多时分数会被摊薄，可适当调低。', 'x-hot': false },
+        'worlds.netease-music.localHearingIdleSeconds': { type: 'integer', title: '空闲自动卸载（秒）', minimum: 0, maximum: 3600, description: '默认 180；本机模型闲置超过这个秒数后退出释放内存，只释放内存、不删除模型文件；0 表示不自动卸载。', 'x-hot': false },
+        'worlds.netease-music.localHearingPreload': { type: 'boolean', title: '开始播放时预热', description: '默认关闭（有音频要分析时才加载）。开启后，本机听音已配置且模型已下载时，检测到音乐开始播放就在后台加载模型；不会触发下载。', 'x-hot': false },
       },
     },
   },
