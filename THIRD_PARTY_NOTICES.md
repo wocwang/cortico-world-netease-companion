@@ -2,6 +2,10 @@
 
 本项目的部分实现参考或改编自以下 MIT 许可项目；本机听音功能另使用以下第三方依赖与模型权重（仅在用户启用并下载对应模型时使用，模型文件不随本项目分发）。
 
+## macOS MediaRemote 适配器
+
+- `assets/mediaremote-adapter.tar.gz`（内含 `mediaremote-adapter.pl` 与 `MediaRemoteAdapter.framework`，BSD 3-Clause License）：来自 [ungive/mediaremote-adapter](https://github.com/ungive/mediaremote-adapter)，通过预编译的 [media-remote](https://crates.io/crates/media-remote) 0.4.1 资源包取得；原始许可全文见 `assets/mediaremote-adapter.LICENSE`，Copyright (c) 2025 Jonas van den Berg and contributors。该适配器仅在 macOS 本机解压到临时目录用于读取系统「正在播放」。
+
 ## 运行依赖与模型
 
 - **@huggingface/transformers**（npm）：Transformers.js，Apache-2.0；用于在 Node 中运行 CLAP 模型。

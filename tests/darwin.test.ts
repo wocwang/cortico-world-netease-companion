@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  DarwinReader, darwinAppStatus, darwinControlScript, darwinPlayerId, darwinTrack,
-  estimatePosition, parseDarwinOutput, pickJsonLine, rateToStatus, runDarwinControl,
-  type CommandOutcome, type CommandRunner,
+  DarwinReader, darwinAppStatus, darwinBundleName, darwinControlScript, darwinPlayerId, darwinTrack,
+  estimatePosition, parseDarwinAdapterOutput, parseDarwinOutput, pickJsonLine, rateToStatus,
+  readDarwinNowPlaying, runDarwinControl, type CommandOutcome, type CommandRunner,
 } from '../src/darwin-media.ts';
 import type { Snapshot } from '../src/state.ts';
 
@@ -53,6 +53,87 @@ test('macOS 控制命令使用明确的 play/pause/next/prev 枚举', () => {
   assert.match(darwinControlScript('pause'), /sendCommandOptionsCompletion\(1,/);
   assert.match(darwinControlScript('next'), /sendCommandOptionsCompletion\(4,/);
   assert.match(darwinControlScript('prev'), /sendCommandOptionsCompletion\(5,/);
+});
+
+test('macOS MediaRemote 适配器：解析 bundle、播放状态与进度时间戳', () => {
+  const adapterLine = JSON.stringify({
+    bundleIdentifier: 'com.apple.Music', parentApplicationBundleIdentifier: '', playing: true,
+    title: 'Back At One', artist: 'Brian McKnight', album: '', duration: 240, elapsedTime: 10,
+    timestamp: '2026-11-30T23:59:55Z',
+  });
+  const parsed = parseDarwinAdapterOutput(`noise\n${adapterLine}`, at)!;
+  assert.equal(parsed.error, undefined);
+  assert.equal(parsed.app, '音乐');
+  assert.equal(parsed.bundle, 'com.apple.Music');
+  assert.equal(parsed.title, 'Back At One');
+  assert.equal(parsed.status, 'playing');
+  assert.ok(Math.abs((parsed.positionSeconds ?? 0) - 15) < 0.01);
+  assert.equal(darwinBundleName('com.apple.Music'), '音乐');
+  assert.equal(darwinBundleName('com.spotify.client'), 'Spotify');
+  assert.equal(parseDarwinAdapterOutput('null')?.empty, true);
+  assert.equal(parseDarwinAdapterOutput('not json at all'), null);
+  assert.equal(parseDarwinAdapterOutput('{"playing":true}')?.empty, true);
+  const raw = parseDarwinAdapterOutput(JSON.stringify({
+    bundleIdentifier: 'com.apple.Music', playing: false, title: '敢爱敢恨', artist: '孟子坤', album: '敢爱敢恨',
+  }), at)!;
+  const track = darwinTrack(raw)!;
+  assert.equal(track.app, '音乐');
+  assert.equal(track.player, 'apple');
+  assert.equal(track.status, 'paused');
+});
+
+test('macOS 读取链：适配器优先，失败时回退 JXA 与 Music/Spotify 脚本', async () => {
+  const adapter = { script: '/tmp/mediaremote-adapter.pl', framework: '/tmp/MediaRemoteAdapter.framework' };
+  const calls: Array<{ command: string; args: string[] }> = [];
+  const makeRun = (handler: (command: string, args: string[]) => Partial<CommandOutcome>): CommandRunner =>
+    async (command, args) => {
+      calls.push({ command, args });
+      return { stdout: '', stderr: '', failed: false, ...handler(command, args) };
+    };
+
+  // 1）适配器成功时不再走 osascript。
+  const first = await readDarwinNowPlaying(makeRun(() => ({ stdout: JSON.stringify({
+    bundleIdentifier: 'com.apple.Music', playing: true, title: 'Back At One', artist: 'Brian McKnight', duration: 240, elapsedTime: 20,
+  }) })), at, { adapter });
+  assert.equal(first.title, 'Back At One');
+  assert.equal(first.app, '音乐');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].command, '/usr/bin/perl');
+  assert.deepEqual(calls[0].args, [adapter.script, adapter.framework, 'get', '--no-artwork']);
+
+  // 2）适配器不可用（failed 且无输出）时回退 JXA。
+  const second = await readDarwinNowPlaying(makeRun((command, args) => {
+    if (command === '/usr/bin/perl') return { failed: true, message: 'spawn perl ENOENT' };
+    if (args.at(-1)?.includes('MRNowPlayingRequest')) return { stdout: raw() };
+    return {};
+  }), at, { adapter });
+  assert.equal(second.title, '晴天');
+  assert.equal(second.app, '网易云音乐');
+
+  // 3）适配器与 JXA 都拿不到时，回退 Music 脚本。
+  const third = await readDarwinNowPlaying(makeRun((command, args) => {
+    if (command === '/usr/bin/perl') return { failed: true, message: 'no perl' };
+    if (args.at(-1)?.includes('MRNowPlayingRequest')) return { stdout: JSON.stringify({ empty: true }) };
+    if (args.at(-1)?.includes('playerState')) return { stdout: JSON.stringify({
+      app: '音乐', bundle: 'com.apple.Music', title: '敢爱敢恨', artist: '孟子坤', album: '', rate: 1, duration: 200, elapsed: 5, ts: at,
+    }) };
+    return {};
+  }), at, { adapter });
+  assert.equal(third.title, '敢爱敢恨');
+  assert.equal(third.status, 'playing');
+  assert.equal(calls.filter(call => call.command === '/usr/bin/osascript').length, 3);
+
+  // 4）适配器输出 null（可能只是权限被拒）时仍然尝试脚本兜底。
+  const fourth = await readDarwinNowPlaying(makeRun((command, args) => {
+    if (command === '/usr/bin/perl') return { stdout: 'null\n' };
+    if (args.at(-1)?.includes('MRNowPlayingRequest')) return { stdout: JSON.stringify({ empty: true }) };
+    if (args.at(-1)?.includes('playerState')) return { stdout: JSON.stringify({
+      app: '音乐', bundle: 'com.apple.Music', title: 'Back At One', artist: 'Brian McKnight', album: '', rate: 1, duration: 240, elapsed: 5, ts: at,
+    }) };
+    return {};
+  }), at, { adapter });
+  assert.equal(fourth.title, 'Back At One');
+  assert.equal(fourth.app, '音乐');
 });
 
 test('macOS 读取器与控制：注入命令执行器即可测试', async () => {

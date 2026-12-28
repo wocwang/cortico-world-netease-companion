@@ -816,6 +816,8 @@ export default {
           stopped: zh ? '未运行' : 'Not running',
           connected: zh ? 'SMTC 已连接' : 'SMTC connected',
           disconnected: zh ? '未检测到 SMTC' : 'No SMTC session',
+          connectedMac: zh ? '系统「正在播放」已连接' : 'Now Playing connected',
+          disconnectedMac: zh ? '未检测到系统「正在播放」' : 'No Now Playing session',
           supported: zh ? '官方支持' : 'Supported',
           saved: zh ? '已保存' : 'Saved',
           auto: zh ? '通用识别' : 'Auto detected',
@@ -876,6 +878,7 @@ export default {
           if (!app.installed) return '';
           if (hasSession(app)) return text.connectedHint;
           if (!app.running) return text.notRunning;
+          if (state.platform === 'darwin') return text.macHint;
           return app.id === 'netease' ? text.neteaseHint : '';
         };
         const renderApps = () => {
@@ -889,10 +892,11 @@ export default {
             const linked = hasSession(app);
             const sheet = ui.sheet({ title: app.version ? `${appName(app)} · ${app.version}` : appName(app) });
             const pills = ui.rowbar();
+            const isMac = state.platform === 'darwin';
             pills.append(
               ui.pill(app.installed ? text.installed : text.missing, app.installed ? 'on' : 'plain'),
               ui.pill(app.running ? text.running : text.stopped, app.running ? 'on' : 'plain'),
-              ui.pill(linked ? text.connected : text.disconnected, linked ? 'on' : 'off'),
+              ui.pill(linked ? (isMac ? text.connectedMac : text.connected) : (isMac ? text.disconnectedMac : text.disconnected), linked ? 'on' : 'off'),
             );
             if (state.currentPlayer === app.id) pills.append(ui.pill(text.readingNow, 'on'));
             sheet.body.appendChild(pills);
